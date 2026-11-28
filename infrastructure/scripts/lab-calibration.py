@@ -186,7 +186,8 @@ def iperf(source_id, peer_id, address, direction, seconds, output, label):
 
 
 def proof(profile, details, kind, reading):
-    path = ROOT / f'results/calibration/{profile}/admission.json'
+    directory = Path(os.environ.get('LAB_CALIBRATION_DIRECTORY', ROOT / 'results/calibration'))
+    path = directory / profile / 'admission.json'
     current = {'schemaVersion': 1, 'profile': profile, 'profileSha256': details['profileSha256'],
                'hostIdentity': details['hostIdentity'], 'brokers': details['brokers']}
     if path.exists():

@@ -10,8 +10,8 @@ import ru.nsu.replicarecovery.runner.lab.CleanupResult;
 /**
  * Uses left-held poll samples; an absent measurement is never silently a healthy zero.
  * Recovery time uses an explicit executor-completion timestamp; zero backlog does
- * not certify completion. Time-to-safe is the first observed safe state after the
- * actual fault and has poll-resolution accuracy. Cleanup is excluded from trace integrals.
+ * not certify completion. Time-to-safe starts the final observed safe interval after
+ * the actual fault and has poll-resolution accuracy. Cleanup is excluded from trace integrals.
  */
 public final class SummaryCalculator {
   public ExperimentSummary calculate(ExperimentRecord record, List<ExperimentMetricRow> rows,
@@ -40,6 +40,7 @@ public final class SummaryCalculator {
     Long minimumThrottle = null;
     Long maximumThrottle = null;
     double throttleIntegral = 0;
+    double throttleSeconds = 0;
     double errorIntegral = 0;
     double observedSeconds = 0;
     double violationSeconds = 0;
@@ -71,25 +72,34 @@ public final class SummaryCalculator {
       if (intervalEnd.isAfter(measurementEnd)) {
         intervalEnd = measurementEnd;
       }
-      double interval = seconds(row.timestamp(), intervalEnd);
-      observedSeconds += interval;
-      errorIntegral += row.errorRate() * interval;
-      throttleIntegral += row.throttleBytesPerSecond() * interval;
-      minimumThrottle = minimumThrottle == null ? row.throttleBytesPerSecond()
-          : Math.min(minimumThrottle, row.throttleBytesPerSecond());
-      maximumThrottle = maximumThrottle == null ? row.throttleBytesPerSecond()
-          : Math.max(maximumThrottle, row.throttleBytesPerSecond());
-
-      if (row.produceP99Ms() == null) {
-        missingLatencySeconds += interval;
-      } else {
-        maximumP99 = maximumP99 == null ? row.produceP99Ms()
-            : Math.max(maximumP99, row.produceP99Ms());
-        violationArea += Math.max(0, row.produceP99Ms() - record.spec().slo().produceP99Ms()) * interval;
+      Instant observedStart = record.faultAt() != null && row.timestamp().isBefore(record.faultAt())
+          ? record.faultAt() : row.timestamp();
+      double interval = intervalEnd.isAfter(observedStart) ? seconds(observedStart, intervalEnd) : 0;
+      if (interval > 0) {
+        observedSeconds += interval;
+        errorIntegral += row.errorRate() * interval;
+        if (row.produceP99Ms() == null) {
+          missingLatencySeconds += interval;
+        } else {
+          maximumP99 = maximumP99 == null ? row.produceP99Ms()
+              : Math.max(maximumP99, row.produceP99Ms());
+          violationArea += Math.max(0, row.produceP99Ms() - record.spec().slo().produceP99Ms()) * interval;
+        }
+        if ((row.produceP99Ms() != null && row.produceP99Ms() > record.spec().slo().produceP99Ms())
+            || row.errorRate() > record.spec().slo().maxErrorRate()) {
+          violationSeconds += interval;
+        }
       }
-      if ((row.produceP99Ms() != null && row.produceP99Ms() > record.spec().slo().produceP99Ms())
-          || row.errorRate() > record.spec().slo().maxErrorRate()) {
-        violationSeconds += interval;
+      Instant throttleStart = record.recoveryStartedAt() != null && row.timestamp().isBefore(record.recoveryStartedAt())
+          ? record.recoveryStartedAt() : row.timestamp();
+      double throttleInterval = intervalEnd.isAfter(throttleStart) ? seconds(throttleStart, intervalEnd) : 0;
+      if (throttleInterval > 0) {
+        throttleSeconds += throttleInterval;
+        throttleIntegral += row.throttleBytesPerSecond() * throttleInterval;
+        minimumThrottle = minimumThrottle == null ? row.throttleBytesPerSecond()
+            : Math.min(minimumThrottle, row.throttleBytesPerSecond());
+        maximumThrottle = maximumThrottle == null ? row.throttleBytesPerSecond()
+            : Math.max(maximumThrottle, row.throttleBytesPerSecond());
       }
       if (record.faultAt() != null) {
         Instant riskStart = row.timestamp().isBefore(record.faultAt()) ? record.faultAt() : row.timestamp();
@@ -106,8 +116,12 @@ public final class SummaryCalculator {
             missingRiskSeconds += riskInterval;
           }
         }
-        if (safeTime == null && Boolean.TRUE.equals(row.safeState()) && !row.timestamp().isBefore(record.faultAt())) {
-          safeTime = seconds(record.faultAt(), row.timestamp());
+        if (!row.timestamp().isBefore(record.faultAt())) {
+          if (!Boolean.TRUE.equals(row.safeState())) {
+            safeTime = null;
+          } else if (safeTime == null) {
+            safeTime = seconds(record.faultAt(), row.timestamp());
+          }
         }
       }
       diagnosticsComplete &= row.brokerCpuPercent() != null
@@ -133,7 +147,7 @@ public final class SummaryCalculator {
         missingRiskSeconds, riskDataComplete, maximumP99,
         observedSeconds == 0 ? null : errorIntegral / observedSeconds,
         violationSeconds, violationArea, minimumThrottle, maximumThrottle,
-        observedSeconds == 0 ? null : throttleIntegral / observedSeconds,
+        throttleSeconds == 0 ? null : throttleIntegral / throttleSeconds,
         observedSeconds, missingLatencySeconds, measuredRows > 0 && diagnosticsComplete,
         "MAX_WINDOW_P99", "TIME_WEIGHTED_WINDOW_ERROR_RATE", "LEFT_HOLD_TO_NEXT_SAMPLE_OR_MEASUREMENT_END");
   }

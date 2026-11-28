@@ -19,7 +19,10 @@ start_acceptance_runtime() {
   }
   for service in docker curl git jq python3 "$java"; do command -v "$service" >/dev/null || return 2; done
   python3 -c 'import yaml' || return 2
-  docker info --format '{{.ServerVersion}}' >/dev/null || return 2
+  if ! timeout 20s docker info --format '{{.ServerVersion}}' >/dev/null; then
+    echo 'Docker Engine did not respond during startup.' >&2
+    return 2
+  fi
   mkdir -p -- "$runtime/load-output" "$runtime/slo"
   ACCEPTANCE_RUNTIME_DIR=$runtime
   export COMPOSE_PROJECT_NAME="task14-$(date -u +%Y%m%d%H%M%S)-$$"
@@ -130,6 +133,9 @@ PYTHON
       port=$((broker_base + broker - 1))
       cat <<YAML
   broker-$broker:
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "2"}
     ports: !override ["127.0.0.1:$port:9094"]
     environment: {EXTERNAL_PORT: "$port"}
     volumes:
@@ -138,6 +144,9 @@ YAML
     done
     cat <<YAML
   cruise-control:
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "2"}
     ports: !override ["127.0.0.1::9090"]
     volumes:
       - "$runtime/cruisecontrol.properties:/opt/cruise-control/config/cruisecontrol.properties:ro"

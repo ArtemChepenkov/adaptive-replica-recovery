@@ -3,6 +3,7 @@ package ru.nsu.replicarecovery.runner.client;
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.WireMockServer;
@@ -10,6 +11,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +42,67 @@ class HttpClientsTest {
 
   @AfterEach
   void stopServer() { server.stop(); }
+
+  @Test
+  void independentKafkaObservationContinuesWhileRecoveryStartOwnsTheClientLock() throws Exception {
+    stubStart(true);
+    var kafka = mock(KafkaRecoveryTelemetry.class);
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      entered.countDown();
+      release.await();
+      return null;
+    }).when(kafka).captureThrottleSettings(spec().recovery());
+    when(kafka.current(spec().recovery())).thenReturn(new KafkaRecoveryTelemetry.RiskObservation(2, false));
+    var client = new HttpCruiseControlClient(transport, kafka);
+    var executor = Executors.newSingleThreadExecutor();
+    try {
+      var started = CompletableFuture.supplyAsync(() -> client.startRecovery(spec()), executor);
+      assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+      try {
+        var observation = CompletableFuture.supplyAsync(() -> client.observeBeforeRecovery(spec()))
+            .get(1, TimeUnit.SECONDS);
+        assertThat(observation.criticalPartitions()).isEqualTo(2);
+        assertThat(observation.safeState()).isFalse();
+        assertThat(observation.remainingBytes()).isNull();
+        assertThat(observation.progressBytesPerSecond()).isNull();
+      } finally { release.countDown(); }
+      assertThat(started.get(2, TimeUnit.SECONDS)).isEqualTo("task-1");
+    } finally {
+      release.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void topicCleanupWaitsForAnIdleExecutorAndThenRestoresCapturedSettings() {
+    stubStart(true);
+    stubTaskAndExecutor("InExecution", "INTER_BROKER_REPLICA_MOVEMENT_TASK_IN_PROGRESS");
+    server.stubFor(get(urlPathEqualTo("/kafkacruisecontrol/recovery_control")).willReturn(okJson(controlJson())));
+    var kafka = mock(KafkaRecoveryTelemetry.class);
+    var client = new HttpCruiseControlClient(transport, kafka);
+    client.startRecovery(spec());
+    verify(kafka).captureThrottleSettings(spec().recovery());
+    when(kafka.hasPendingThrottleSettings()).thenReturn(true);
+
+    assertThatThrownBy(client::restoreRecoverySettings).isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("execution is active");
+    verify(kafka, never()).restoreThrottleSettings();
+    stubTaskAndExecutor("Completed", "NO_TASK_IN_PROGRESS");
+    client.restoreRecoverySettings();
+    verify(kafka).restoreThrottleSettings();
+  }
+
+  @Test
+  void recoveryDoesNotStartWithoutATopicThrottleSnapshot() {
+    var kafka = mock(KafkaRecoveryTelemetry.class);
+    doThrow(new IllegalStateException("cannot capture topic throttle settings"))
+        .when(kafka).captureThrottleSettings(spec().recovery());
+    var client = new HttpCruiseControlClient(transport, kafka);
+    assertThatThrownBy(() -> client.startRecovery(spec())).isInstanceOf(IllegalStateException.class);
+    server.verify(0, postRequestedFor(urlPathEqualTo("/kafkacruisecontrol/rebalance")));
+  }
 
   @Test
   void sendsLoadSettingsAndDoesNotRetryStart() throws Exception {
@@ -70,6 +136,31 @@ class HttpClientsTest {
         Duration.ofSeconds(2), Duration.ofMillis(150), pauses::add));
     assertThatThrownBy(shortRead::status).isInstanceOf(RemoteCallException.class);
     server.verify(3, getRequestedFor(urlEqualTo("/api/load/status")));
+  }
+
+  @Test
+  void slowLoadStopHasItsOwnBudgetWithoutExtendingOrdinaryRequests() {
+    String stopped = "{\"state\":\"STOPPED\",\"runId\":\"load-1\",\"cleanupComplete\":true,\"outstandingRequests\":0}";
+    server.stubFor(post(urlEqualTo("/api/load/stop"))
+        .willReturn(okJson(stopped).withFixedDelay(800)));
+    server.stubFor(get(urlEqualTo("/api/load/status"))
+        .willReturn(okJson(stopped).withFixedDelay(800)));
+    var client = new HttpLoadGeneratorClient(new HttpJsonTransport(server.baseUrl(),
+        Duration.ofSeconds(2), Duration.ofMillis(200), pauses::add));
+
+    assertThat(client.stop().cleanupComplete()).isTrue();
+    server.verify(1, postRequestedFor(urlEqualTo("/api/load/stop")));
+    assertThatThrownBy(client::status).isInstanceOf(RemoteCallException.class);
+    server.verify(3, getRequestedFor(urlEqualTo("/api/load/status")));
+  }
+
+  @Test
+  void loadStopFailureIsReportedWithoutRetry() {
+    server.stubFor(post(urlEqualTo("/api/load/stop")).willReturn(aResponse().withStatus(503).withBody("{}")));
+    assertThatThrownBy(() -> new HttpLoadGeneratorClient(transport).stop())
+        .isInstanceOf(RemoteCallException.class).hasMessageContaining("503");
+    server.verify(1, postRequestedFor(urlEqualTo("/api/load/stop")));
+    assertThat(pauses).isEmpty();
   }
 
   @Test
@@ -127,12 +218,14 @@ class HttpClientsTest {
     server.stubFor(post(urlPathEqualTo("/kafkacruisecontrol/rebalance")).willReturn(okJson("{\"progress\":[]}")
         .withHeader("User-Task-ID", "async-task").withFixedDelay(10_100)));
     var scenario = new ExperimentSpecLoader().load(yaml().replace("maxThrottleMiBps: 100}",
-        "maxThrottleMiBps: 100, execution: {destinationBrokerIds: [1, 2, 3]}}"));
+        "maxThrottleMiBps: 100, execution: {destinationBrokerIds: [1, 2, 3], "
+        + "goal: 'RackAwareDistributionGoal,ReplicaDistributionGoal'}}"));
     try (var client = new HttpCruiseControlClient(server.baseUrl())) {
       assertThat(client.startRecovery(scenario)).isEqualTo("async-task");
     }
     server.verify(1, postRequestedFor(urlPathEqualTo("/kafkacruisecontrol/rebalance"))
-        .withQueryParam("destination_broker_ids", equalTo("1,2,3")));
+        .withQueryParam("destination_broker_ids", equalTo("1,2,3"))
+        .withQueryParam("goals", equalTo("RackAwareDistributionGoal,ReplicaDistributionGoal")));
   }
 
   @Test

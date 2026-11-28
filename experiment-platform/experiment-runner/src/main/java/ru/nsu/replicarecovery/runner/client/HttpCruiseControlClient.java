@@ -32,15 +32,15 @@ public final class HttpCruiseControlClient implements CruiseControlClient, AutoC
         ? null : new KafkaRecoveryTelemetry(bootstrapServers));
   }
   HttpCruiseControlClient(HttpJsonTransport http) { this(http, null); }
-  private HttpCruiseControlClient(HttpJsonTransport http, KafkaRecoveryTelemetry kafka) {
+  HttpCruiseControlClient(HttpJsonTransport http, KafkaRecoveryTelemetry kafka) {
     this.http = http;
     this.kafka = kafka;
   }
 
   @Override
   public synchronized String startRecovery(ExperimentSpec spec) {
-    if (previousAdjuster != null || adjusterUnverified) {
-      throw new IllegalStateException("previous concurrency adjuster setting has not been restored");
+    if (previousAdjuster != null || adjusterUnverified || (kafka != null && kafka.hasPendingThrottleSettings())) {
+      throw new IllegalStateException("previous recovery settings have not been restored");
     }
     taskId = null;
     ambiguousStart = false;
@@ -48,6 +48,7 @@ public final class HttpCruiseControlClient implements CruiseControlClient, AutoC
     recovery = spec.recovery();
     lastThrottle = Math.multiplyExact(recovery.initialThrottleMiBps(), MIB);
     String query = recoveryRequest(recovery);
+    if (kafka != null) kafka.captureThrottleSettings(recovery);
     if (recovery.execution() != null && recovery.execution().stockConcurrencyAdjusterEnabled() != null) {
       configureAdjuster(recovery.execution().stockConcurrencyAdjusterEnabled());
     }
@@ -123,6 +124,12 @@ public final class HttpCruiseControlClient implements CruiseControlClient, AutoC
 
   @Override
   public synchronized void restoreRecoverySettings() {
+    if (kafka != null && kafka.hasPendingThrottleSettings()) {
+      if (status().active() || hasUntrackedMutation()) {
+        throw new IllegalStateException("cannot restore topic throttles while execution is active");
+      }
+      kafka.restoreThrottleSettings();
+    }
     if (adjusterUnverified) {
       throw new IllegalStateException("previous concurrency adjuster setting is unknown");
     }
@@ -151,6 +158,16 @@ public final class HttpCruiseControlClient implements CruiseControlClient, AutoC
 
   private static boolean definiteRejection(RemoteCallException exception) {
     return exception.statusCode() >= 400 && exception.statusCode() < 500 && exception.statusCode() != 408;
+  }
+
+  @Override
+  public RecoveryControlStatus observeBeforeRecovery(ExperimentSpec spec) {
+    if (kafka == null) return null;
+    var observation = kafka.current(spec.recovery());
+    return new RecoveryControlStatus(false, false, false,
+        Math.multiplyExact(spec.recovery().initialThrottleMiBps(), MIB), null, null,
+        observation == null ? null : observation.criticalPartitions(),
+        observation == null ? null : observation.safe(), "PRE_RECOVERY_OBSERVATION", Map.of());
   }
 
   @Override

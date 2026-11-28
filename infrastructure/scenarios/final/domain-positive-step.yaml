@@ -1,0 +1,44 @@
+schemaVersion: 1
+name: domain-positive
+seed: 20260910
+timeout: 14m
+slo:
+  produceP99Ms: 2500
+  maxErrorRate: 0.03
+  maxViolationTime: 90s
+  maxViolationAreaMsSeconds: 180000
+load:
+  mode: STEP
+  messageSizeBytes: 65536
+  schedule:
+    - {duration: 90s, requestsPerSecond: 20}
+    - {duration: 75s, requestsPerSecond: 1000}
+    - {duration: 13m, requestsPerSecond: 20}
+recovery:
+  throttlePolicy: AIMD
+  adaptiveThrottleEnabled: true
+  riskOrderingEnabled: true
+  initialThrottleMiBps: 1
+  minThrottleMiBps: 1
+  maxThrottleMiBps: 4
+  additiveStepMiBps: 1
+  maxChangeMiBps: 2
+  metricsWindow: 15s
+  progressFloorMiBps: 1
+  noProgressWindows: 10
+  requiredCopies: 3
+  requiredDomains: 3
+  execution:
+    operation: REBALANCE
+    goal: RackAwareDistributionGoal
+    destinationBrokerIds: [1, 2, 3, 4, 5]
+    excludedTopics: '^(?!final-(critical|degraded|healthy)$).*'
+    concurrentMovements: 1
+    maxClusterMovements: 1
+    stockConcurrencyAdjusterEnabled: false
+resources:
+  profile: final-zone-degradation
+fault:
+  action: STOP_BROKER
+  target: broker-6
+  at: 12s

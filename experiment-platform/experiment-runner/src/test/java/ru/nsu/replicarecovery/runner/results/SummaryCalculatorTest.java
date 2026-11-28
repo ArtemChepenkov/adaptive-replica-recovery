@@ -28,6 +28,45 @@ class SummaryCalculatorTest {
   private final SummaryCalculator calculator = new SummaryCalculator();
 
   @Test
+  void safeTimeStartsAfterTheLastUnsafeOrUnknownObservation() {
+    var unknown = new ExperimentMetricRow(START.plusSeconds(4), 90.0, 0, 100, 100, 10,
+        null, null, null, null, null, null, null, null);
+    ExperimentSummary summary = calculate(record(START, START), List.of(
+        row(0, 90.0, 0, 10, 100, 0, true),
+        row(1, 90.0, 0, 10, 100, 1, false),
+        row(2, 90.0, 0, 10, 50, 0, true),
+        unknown,
+        row(5, 90.0, 0, 10, 0, 0, true)), 7);
+
+    assertThat(summary.timeToSafeSeconds()).isEqualTo(5);
+    assertThat(summary.missingRiskSeconds()).isEqualTo(1);
+    assertThat(summary.riskDataComplete()).isFalse();
+    assertThat(calculate(record(START, START), List.of(
+        row(0, 90.0, 0, 10, 100, 0, true),
+        row(1, 90.0, 0, 10, 100, 1, false)), 3).timeToSafeSeconds()).isNull();
+  }
+
+  @Test
+  void excludesWarmupSloAndPreRecoveryThrottleWhileKeepingObservedRiskCoverage() {
+    ExperimentSummary summary = calculate(record(START.plusSeconds(3), START.plusSeconds(5)), List.of(
+        row(0, 900.0, 1, 1000, 0, 0, true),
+        row(2, 90.0, 0, 1000, 0, 1, false),
+        row(4, 120.0, 0, 10, 50, 2, false),
+        row(6, 90.0, 0, 20, 0, 0, true)), 9);
+
+    assertThat(summary.observedDurationSeconds()).isEqualTo(6);
+    assertThat(summary.produceP99Ms()).isEqualTo(120);
+    assertThat(summary.errorRate()).isZero();
+    assertThat(summary.sloViolationTimeSeconds()).isEqualTo(2);
+    assertThat(summary.sloViolationAreaMsSeconds()).isEqualTo(40);
+    assertThat(summary.minThrottleBytesPerSecond()).isEqualTo(10);
+    assertThat(summary.maxThrottleBytesPerSecond()).isEqualTo(20);
+    assertThat(summary.meanThrottleBytesPerSecond()).isEqualTo(17.5);
+    assertThat(summary.criticalPartitionSeconds()).isEqualTo(5);
+    assertThat(summary.riskDataComplete()).isTrue();
+  }
+
+  @Test
   void integratesIrregularIntervalsWithoutCallingWindowP99AGlobalPercentile() {
     ExperimentSummary summary = calculate(record(START, START, START.plusSeconds(2), null), List.of(
         row(0, 120.0, 0.02, 10, 100, 3, false),

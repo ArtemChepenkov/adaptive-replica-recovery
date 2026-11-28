@@ -2,6 +2,7 @@ package ru.nsu.replicarecovery.runner.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 import ru.nsu.replicarecovery.model.ExperimentSpec;
@@ -9,6 +10,8 @@ import ru.nsu.replicarecovery.model.ExperimentSpecValidator;
 import ru.nsu.replicarecovery.model.LoadMetricsSnapshot;
 
 public final class HttpLoadGeneratorClient implements LoadGeneratorClient {
+  // Generator stop drains pending sends before replying; ordinary requests keep their shorter deadline.
+  private static final Duration STOP_RESPONSE_TIMEOUT = Duration.ofSeconds(30);
   private static final Set<String> STATES = Set.of("IDLE", "STARTING", "RUNNING", "STOPPING", "STOPPED", "COMPLETED", "FAILED");
   private final HttpJsonTransport http;
 
@@ -22,7 +25,9 @@ public final class HttpLoadGeneratorClient implements LoadGeneratorClient {
   }
 
   @Override public LoadStatus status() { return decodeStatus(http.get("/api/load/status")); }
-  @Override public LoadStatus stop() { return decodeStatus(http.post("/api/load/stop", null).body()); }
+  @Override public LoadStatus stop() {
+    return decodeStatus(http.post("/api/load/stop", null, STOP_RESPONSE_TIMEOUT).body());
+  }
 
   @Override
   public LoadMetricsSnapshot metrics() {

@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "id": "3be74743-89cc-49b5-9a29-00734bf0289f",
+  "spec": {
+    "schemaVersion": 1,
+    "name": "smoke-adaptive-step",
+    "timeout": "PT14M",
+    "seed": 1,
+    "slo": {
+      "produceP99Ms": 2500.0,
+      "maxErrorRate": 0.03,
+      "maxViolationTime": "PT2M",
+      "maxViolationAreaMsSeconds": 1000.0
+    },
+    "load": {
+      "mode": "STEP",
+      "messageSizeBytes": 65536,
+      "schedule": [
+        {
+          "duration": "PT2M30S",
+          "requestsPerSecond": 20
+        },
+        {
+          "duration": "PT1M15S",
+          "requestsPerSecond": 1000
+        },
+        {
+          "duration": "PT11M",
+          "requestsPerSecond": 20
+        }
+      ]
+    },
+    "recovery": {
+      "throttlePolicy": "AIMD",
+      "adaptiveThrottleEnabled": true,
+      "riskOrderingEnabled": false,
+      "initialThrottleMiBps": 1,
+      "minThrottleMiBps": 1,
+      "maxThrottleMiBps": 4,
+      "additiveStepMiBps": 1,
+      "maxChangeMiBps": 2,
+      "multiplicativeDecrease": 0.7,
+      "controlInterval": "PT10S",
+      "metricsWindow": "PT15S",
+      "staleGrace": "PT30S",
+      "safeFallbackThrottleMiBps": 1,
+      "healthySloRatio": 0.85,
+      "healthyWindows": 2,
+      "minimumObservations": 100,
+      "cooldown": "PT20S",
+      "progressFloorMiBps": 1,
+      "minProgressMiBps": 1,
+      "noProgressWindows": 10,
+      "requiredCopies": 3,
+      "requiredDomains": 3,
+      "execution": {
+        "operation": "REBALANCE",
+        "goal": "ReplicaDistributionGoal",
+        "excludedTopics": "^(?!acceptance-recovery$).*",
+        "concurrentMovements": 12,
+        "maxClusterMovements": 12,
+        "stockConcurrencyAdjusterEnabled": false,
+        "brokerId": null,
+        "destinationBrokerIds": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      }
+    },
+    "resources": {
+      "profile": "normal",
+      "schedule": []
+    },
+    "fault": {
+      "action": "STOP_BROKER",
+      "target": "broker-6",
+      "at": "PT12S"
+    }
+  },
+  "state": "COMPLETED",
+  "plannedOutcome": "COMPLETED",
+  "reason": "RECOVERY_COMPLETED",
+  "createdAt": "2026-11-08T15:06:57.391478811Z",
+  "updatedAt": "2026-11-08T15:14:03.317390112Z",
+  "faultAt": "2026-11-08T15:07:37.891932Z",
+  "recoveryStartedAt": "2026-11-08T15:07:42.095429441Z",
+  "recoveryFinishedAt": "2026-11-08T15:13:38.014380641Z",
+  "measurementEndedAt": "2026-11-08T15:13:38.056648168Z"
+}

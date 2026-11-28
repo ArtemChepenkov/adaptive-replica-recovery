@@ -73,23 +73,34 @@ public final class HttpJsonTransport {
   }
 
   Reply post(String path, Object value) {
+    return post(path, value, readTimeout);
+  }
+
+  Reply post(String path, Object value, Duration responseTimeout) {
     byte[] body;
     try {
       body = value == null ? new byte[0] : json.writeValueAsBytes(value);
     } catch (IOException exception) {
       throw new IllegalArgumentException("cannot encode HTTP request", exception);
     }
-    return exchange("POST", path, body);
+    return exchange("POST", path, body, responseTimeout);
   }
 
   private Reply exchange(String method, String path, byte[] body) {
+    return exchange(method, path, body, readTimeout);
+  }
+
+  private Reply exchange(String method, String path, byte[] body, Duration responseTimeout) {
+    if (responseTimeout.isNegative() || responseTimeout.isZero()) {
+      throw new IllegalArgumentException("a positive response timeout is required");
+    }
     int attempts = method.equals("GET") ? getAttempts : 1;
     for (int attempt = 0; attempt < attempts; attempt++) {
       if (Thread.currentThread().isInterrupted()) {
         throw new RemoteCallException("HTTP call interrupted", new InterruptedException());
       }
       HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(base + path))
-          .timeout(readTimeout).header("Accept", "application/json");
+          .timeout(responseTimeout).header("Accept", "application/json");
       if (method.equals("POST")) {
         request.header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofByteArray(body));
@@ -100,7 +111,7 @@ public final class HttpJsonTransport {
       HttpResponse<String> response;
       try {
         // HttpRequest.timeout alone is not a complete-body read deadline.
-        response = future.get(readTimeout.toNanos(), TimeUnit.NANOSECONDS);
+        response = future.get(responseTimeout.toNanos(), TimeUnit.NANOSECONDS);
       } catch (InterruptedException exception) {
         future.cancel(true);
         Thread.currentThread().interrupt();
