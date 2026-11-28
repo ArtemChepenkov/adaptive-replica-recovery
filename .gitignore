@@ -4,6 +4,7 @@
 
 # Experiment output
 results/*
+analysis/out/
 infrastructure/calibration/output/
 docs/experiments/calibration-output/
 
@@ -12,6 +13,7 @@ docs/experiments/calibration-output/
 .vscode/
 *.iml
 __pycache__/
+.pytest_cache/
 *.py[cod]
 .DS_Store
 Thumbs.db
@@ -20,10 +22,9 @@ Thumbs.db
 *.hprof
 hs_err_pid*
 
-# A small documented example remains trackable.
-!docs/experiments/example-result/
-!docs/experiments/example-result/**
-
 # Some docs
-docs/
+/docs/*
+!/docs/experiments/
+/docs/experiments/*
+!/docs/experiments/example-result/
 skills/

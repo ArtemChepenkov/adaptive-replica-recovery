@@ -17,16 +17,45 @@ def reply(text='', code=0):
 
 
 class LabResourcesTest(unittest.TestCase):
-    def test_waits_until_live_kafka_peer_no_longer_reports_stopped_broker(self):
+    def test_capabilities_accepts_engine_prefixed_network_capability(self):
+        data, _ = lab.profile('normal')
+        info = {'HostConfig': {'CapAdd': ['CAP_NET_ADMIN']}}
+        details = {'profile': data, 'brokers': {'broker-4': {'containerId': '4' * 64}}}
+        with patch.object(lab, 'network_owner', return_value=None), patch.object(lab, 'qdiscs', return_value=[]), \
+                patch.object(lab, 'execute', return_value=reply('[]')):
+            lab.capabilities(details, {'broker-4': info})
+
+    def test_read_only_disk_capability_requires_supported_engine_update(self):
+        data, _ = lab.profile('disk-constrained')
+        target = {'containerId': '4' * 64, 'devicePath': '/dev/sdf',
+                  'privateCgroup': True, 'ioMaxWritable': False}
+        details = {'profile': data, 'brokers': {'broker-4': target}}
+        info = {'HostConfig': {'CapAdd': ['CAP_NET_ADMIN']}}
+
+        def execute(container, *args, **kwargs):
+            if args[0] == 'ip':
+                return reply('[]')
+            return reply('io cpu memory')
+
+        with patch.object(lab, 'network_owner', return_value=None), patch.object(lab, 'qdiscs', return_value=[]), \
+                patch.object(lab, 'execute', side_effect=execute), patch.object(lab, 'docker', return_value=reply('27.5.1')):
+            with self.assertRaisesRegex(lab.Unsupported, '29.6'):
+                lab.capabilities(details, {'broker-4': info})
+        with patch.object(lab, 'network_owner', return_value=None), patch.object(lab, 'qdiscs', return_value=[]), \
+                patch.object(lab, 'execute', side_effect=execute), patch.object(lab, 'docker', return_value=reply('29.9.3')):
+            lab.capabilities(details, {'broker-4': info})
+
+    def test_waits_until_all_live_kafka_peers_no_longer_report_stopped_broker(self):
         brokers = {f'broker-{index}': {'Id': str(index) * 64, 'State': {'Running': True}}
-                   for index in (1, 6)}
-        live = 'ID  HOST      PORT  RACK    STATE     ENDPOINT_TYPE\n1   broker-1  9092  zone-a  unfenced  broker'
+                   for index in (1, 2, 6)}
+        live = ('ID  HOST      PORT  RACK    STATE     ENDPOINT_TYPE\n'
+                '1   broker-1  9092  zone-a  unfenced  broker\n'
+                '2   broker-2  9092  zone-b  unfenced  broker')
         stale = live + '\n6   broker-6  9092  zone-c  unfenced  broker'
-        with patch.object(lab, 'execute', side_effect=[reply(), reply(stale), reply(live)]) as execute, \
+        with patch.object(lab, 'execute', side_effect=[reply(live), reply(), reply(stale), reply(live)]) as execute, \
                 patch.object(lab.time, 'sleep'):
             lab.wait_for_broker_fencing(brokers, 'broker-6')
-        self.assertEqual(execute.call_count, 3)
-        self.assertEqual(execute.call_args.args[0], '1' * 64)
+        self.assertEqual([call.args[0] for call in execute.call_args_list], ['1' * 64] + ['2' * 64] * 3)
 
     def test_bad_profile_and_unknown_fault_are_rejected_before_docker(self):
         with patch.object(lab, 'docker') as docker:
@@ -38,6 +67,43 @@ class LabResourcesTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lab.main(['profile', 'apply'])
             docker.assert_not_called()
+
+    def test_fencing_timeout_reports_the_failed_probe(self):
+        brokers = {f'broker-{index}': {'Id': str(index) * 64, 'State': {'Running': True}}
+                   for index in (1, 6)}
+        with patch.object(lab, 'execute', side_effect=subprocess.TimeoutExpired('docker exec', 12)), \
+                patch.object(lab.time, 'monotonic', side_effect=[0, 0, 121]), patch.object(lab.time, 'sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'probe timed out after 12'):
+                lab.wait_for_broker_fencing(brokers, 'broker-6')
+
+    def test_fencing_command_failure_keeps_exit_code_and_stderr(self):
+        brokers = {f'broker-{index}': {'Id': str(index) * 64, 'State': {'Running': True}}
+                   for index in (1, 6)}
+        failed = subprocess.CompletedProcess([], 1, '1 broker-1 9092 zone-a unfenced broker', 'probe failed')
+        with patch.object(lab, 'execute', return_value=failed), \
+                patch.object(lab.time, 'monotonic', side_effect=[0, 0, 121]), patch.object(lab.time, 'sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'exit=1.*probe failed'):
+                lab.wait_for_broker_fencing(brokers, 'broker-6')
+
+    def test_fencing_budget_covers_sequential_jvms_on_constrained_brokers(self):
+        brokers = {f'broker-{index}': {'Id': str(index) * 64, 'State': {'Running': True}}
+                   for index in range(1, 7)}
+        live = '\n'.join(f'{index} broker-{index} 9092 zone-a unfenced broker' for index in range(1, 6))
+        clock = [0]
+
+        def execute(container, *args, timeout, **kwargs):
+            duration = 15 if container == '4' * 64 else 10
+            if timeout < duration:
+                clock[0] += timeout
+                raise subprocess.TimeoutExpired('docker exec', timeout)
+            clock[0] += duration
+            return reply(live)
+
+        with patch.object(lab, 'execute', side_effect=execute) as probe, \
+                patch.object(lab.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(lab.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+            lab.wait_for_broker_fencing(brokers, 'broker-6')
+        self.assertEqual([call.args[0] for call in probe.call_args_list], [str(index) * 64 for index in range(1, 6)])
 
     def test_restart_fault_observation_is_captured_before_start_and_health_wait(self):
         identifier = '4' * 64
@@ -136,14 +202,41 @@ class LabResourcesTest(unittest.TestCase):
             self.assertEqual(entry['ownedIfb'], [])
             write.assert_called_once()
 
-    def test_read_only_private_cgroup_is_unsupported_without_writing_or_escalating(self):
+    def test_read_only_cgroup_uses_engine_api_and_checks_kernel_limits(self):
         target = {'containerId': 'a' * 64, 'device': '8:80', 'devicePath': '/dev/sdf',
                   'privateCgroup': True, 'ioMaxWritable': False}
-        with patch.object(lab, 'execute', return_value=reply()) as execute:
-            with self.assertRaisesRegex(lab.Unsupported, 'not writable'):
+        with patch.object(lab, 'execute', side_effect=[reply(), reply('8:80 rbps=4194304 wbps=2097152\n')]), \
+                patch.object(lab, 'engine_update') as update:
+            lab.set_disk(target, {'readMiBps': 4, 'writeMiBps': 2})
+            update.assert_called_once_with('a' * 64, {
+                'BlkioDeviceReadBps': [{'Path': '/dev/sdf', 'Rate': 4194304}],
+                'BlkioDeviceWriteBps': [{'Path': '/dev/sdf', 'Rate': 2097152}]})
+        with patch.object(lab, 'execute', return_value=reply()), patch.object(lab, 'engine_update'):
+            with self.assertRaisesRegex(lab.Unsupported, 'does not confirm'):
                 lab.set_disk(target, {'readMiBps': 4, 'writeMiBps': 2})
-            self.assertEqual(execute.call_count, 1)
-            self.assertEqual(execute.call_args.args[1:], ('cat', '/sys/fs/cgroup/io.max'))
+
+    def test_engine_api_removes_disk_limit_using_kernel_unlimited_value(self):
+        target = {'containerId': 'a' * 64, 'device': '8:80', 'devicePath': '/dev/sdf',
+                  'privateCgroup': True, 'ioMaxWritable': False}
+        with patch.object(lab, 'execute', side_effect=[reply('8:80 rbps=4194304 wbps=2097152\n'), reply()]), \
+                patch.object(lab, 'engine_update') as update:
+            lab.set_disk(target, {'readMiBps': None, 'writeMiBps': None})
+            self.assertEqual(update.call_args.args[1]['BlkioDeviceReadBps'][0]['Rate'], 2 ** 64 - 1)
+            self.assertEqual(update.call_args.args[1]['BlkioDeviceWriteBps'][0]['Rate'], 2 ** 64 - 1)
+
+    def test_cleanup_clears_disk_limit_before_restarting_stopped_broker(self):
+        identifier = '4' * 64
+        state = {'brokers': {'broker-4': {
+            'containerId': identifier, 'devicePath': '/dev/sdf',
+            'resources': {'NanoCpus': 1000000000, 'CpuPeriod': 0, 'CpuQuota': 0,
+                          'BlkioDeviceReadBps': [], 'BlkioDeviceWriteBps': []}}}}
+        infos = {'broker-4': {'Id': identifier, 'State': {'Running': False}}}
+        with patch.object(lab, 'containers', return_value=infos), patch.object(lab, 'read_state', return_value=state), \
+                patch.object(lab, 'execute') as execute, patch.object(lab, 'engine_update') as update:
+            lab.cleanup('reset-resources')
+            execute.assert_not_called()
+            self.assertEqual(update.call_args.args[1]['BlkioDeviceReadBps'],
+                             [{'Path': '/dev/sdf', 'Rate': 2 ** 64 - 1}])
 
     def test_normal_resolves_own_stopped_broker_from_journal_without_entering_dead_namespace(self):
         data, digest = lab.profile('normal')

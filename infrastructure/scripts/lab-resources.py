@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROJECT = os.environ.get('COMPOSE_PROJECT_NAME', 'replica-recovery')
 STATE_ROOT = ROOT / 'results/lab-state'
 PROFILE_ROOT = ROOT / 'infrastructure/profiles'
-ADMISSION_ROOT = ROOT / 'results/calibration'
+ADMISSION_ROOT = Path(os.environ.get('LAB_CALIBRATION_DIRECTORY', ROOT / 'results/calibration'))
 BROKER = re.compile(r'broker-[1-6]$')
 NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,63}$')
 ROOT_HANDLE = '9a:'
@@ -266,7 +266,7 @@ def capabilities(details, all_brokers):
         info = all_brokers[name]
         if target.get('deferred'):
             continue
-        caps = info['HostConfig'].get('CapAdd') or []
+        caps = {cap.removeprefix('CAP_') for cap in info['HostConfig'].get('CapAdd') or []}
         if 'NET_ADMIN' not in caps:
             raise Unsupported(f'{name} needs NET_ADMIN in its own container namespace')
         execute(target['containerId'], 'sh', '-c', 'command -v tc; command -v fio; command -v iperf3', timeout=10)
@@ -288,8 +288,13 @@ def capabilities(details, all_brokers):
             controllers = execute(target['containerId'], 'cat', '/sys/fs/cgroup/cgroup.controllers').stdout.split()
             if 'io' not in controllers:
                 raise Unsupported(f'{name} cgroup v2 io controller is unavailable')
-            if not target['privateCgroup'] or not target['ioMaxWritable']:
-                raise Unsupported(f'{name} own private cgroup io.max is read-only or unavailable; disk profile unsupported')
+            if not target['privateCgroup']:
+                raise Unsupported(f'{name} needs a private cgroup to verify its disk limit')
+            if not target['ioMaxWritable']:
+                version = docker('version', '--format', '{{.Server.Version}}').stdout.strip()
+                release = re.match(r'^(\d+)\.(\d+)\.', version)
+                if release is None or tuple(map(int, release.groups())) < (29, 6):
+                    raise Unsupported(f'{name} needs Docker Engine 29.6 or newer to update disk limits through its API')
 
 
 def engine_update(container, values):
@@ -404,11 +409,17 @@ def set_disk(target, limits):
     desired = {key: str(int(limits[field] * 1048576)) if limits[field] is not None else 'max'
                for field, key in [('readMiBps', 'rbps'), ('writeMiBps', 'wbps')]}
     if any(fields.get(key, 'max') != value for key, value in desired.items()):
-        if not target['privateCgroup'] or not target['ioMaxWritable']:
-            raise Unsupported('Own private cgroup io.max is not writable')
-        setting = target['device'] + ' ' + ' '.join(f'{key}={value}' for key, value in desired.items())
-        execute(target['containerId'], 'python3', '-c',
-                'import sys; open("/sys/fs/cgroup/io.max", "w").write(sys.argv[1]+"\\n")', setting)
+        if not target['privateCgroup']:
+            raise Unsupported('Disk updates require a private container cgroup')
+        if target['ioMaxWritable']:
+            setting = target['device'] + ' ' + ' '.join(f'{key}={value}' for key, value in desired.items())
+            execute(target['containerId'], 'python3', '-c',
+                    'import sys; open("/sys/fs/cgroup/io.max", "w").write(sys.argv[1])', setting)
+        else:
+            engine_update(target['containerId'], {
+                config: [{'Path': target['devicePath'], 'Rate': int(desired[key]) if desired[key] != 'max' else 2 ** 64 - 1}]
+                for config, key in [('BlkioDeviceReadBps', 'rbps'), ('BlkioDeviceWriteBps', 'wbps')]
+            })
         raw = execute(target['containerId'], 'cat', '/sys/fs/cgroup/io.max').stdout
         line = next((line for line in raw.splitlines() if line.split()[0] == target['device']), '')
         fields = dict(value.split('=', 1) for value in line.split()[1:])
@@ -478,6 +489,9 @@ def cleanup(phase):
                               for key, field in [('rbps', 'readMiBps'), ('wbps', 'writeMiBps')]}
                     set_disk(old, limits)
                 restore = {key: old['resources'][key] for key in ('NanoCpus', 'CpuPeriod', 'CpuQuota')}
+                if not info['State'].get('Running') and old.get('devicePath'):
+                    restore.update({key: old['resources'].get(key) or [{'Path': old['devicePath'], 'Rate': 2 ** 64 - 1}]
+                                    for key in ('BlkioDeviceReadBps', 'BlkioDeviceWriteBps')})
                 engine_update(info['Id'], restore)
             except Exception as error:
                 errors.append(f'{name}: {error}')
@@ -544,26 +558,33 @@ def cleanup(phase):
 
 
 def wait_for_broker_fencing(brokers, stopped):
-    peer = next(((name, info) for name, info in brokers.items()
-                 if name != stopped and info['State'].get('Running')), None)
-    if peer is None:
+    peers = {name: info['Id'] for name, info in brokers.items()
+             if name != stopped and info['State'].get('Running')}
+    if not peers:
         raise RuntimeError('No live peer to verify Kafka broker fencing')
-    name, info = peer
-    peer_id, stopped_id = name.split('-')[-1], stopped.split('-')[-1]
-    deadline = time.monotonic() + 40
-    ids = set()
-    while time.monotonic() < deadline:
-        try:
-            reply = execute(info['Id'], 'env', 'KAFKA_HEAP_OPTS=-Xmx96m',
-                            '/opt/kafka/bin/kafka-cluster.sh', 'list-endpoints',
-                            '--bootstrap-server', f'{name}:9092', timeout=12, check=False)
-            ids = set(re.findall(r'^ *(\d+) +\S+ +\d+ +\S+ +unfenced +broker *$', reply.stdout, re.MULTILINE))
-            if reply.returncode == 0 and peer_id in ids and stopped_id not in ids:
-                return
-        except subprocess.TimeoutExpired:
-            pass
-        time.sleep(1)
-    raise RuntimeError(f'Kafka metadata still has not confirmed fencing of {stopped}. Live broker IDs: {sorted(ids)}')
+    expected = {name.split('-')[-1] for name in peers}
+    # Five sequential JVM probes share the budget, including CPU-constrained peers.
+    # Keep the whole operation below the Runner's three-minute command timeout.
+    deadline = time.monotonic() + 120
+    for name, container in peers.items():
+        ids = set()
+        last_probe = 'no probe completed'
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                reply = execute(container, 'env', 'KAFKA_HEAP_OPTS=-Xmx96m',
+                                '/opt/kafka/bin/kafka-cluster.sh', 'list-endpoints',
+                                '--bootstrap-server', f'{name}:9092', timeout=min(20, remaining), check=False)
+                last_probe = (f'exit={reply.returncode}, stdout={reply.stdout[-400:]!r}, '
+                              f'stderr={reply.stderr[-400:]!r}')
+                ids = set(re.findall(r'^ *(\d+) +\S+ +\d+ +\S+ +unfenced +broker *$', reply.stdout, re.MULTILINE))
+                if reply.returncode == 0 and ids == expected:
+                    break
+            except subprocess.TimeoutExpired as error:
+                last_probe = f'probe timed out after {error.timeout:g}s'
+            time.sleep(1)
+        else:
+            raise RuntimeError(f'{name} did not confirm fencing of {stopped}. '
+                               f'Live broker IDs: {sorted(ids)}. Last probe: {last_probe}')
 
 
 def fault(mode, action, target):

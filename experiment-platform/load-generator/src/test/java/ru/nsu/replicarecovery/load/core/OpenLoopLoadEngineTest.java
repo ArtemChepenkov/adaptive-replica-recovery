@@ -143,6 +143,34 @@ class OpenLoopLoadEngineTest {
   }
 
   @Test
+  void waitsForFinalizationAfterTheFullDrainDeadline() throws Exception {
+    VirtualTime time = new VirtualTime();
+    List<RequestObservation> observations = new CopyOnWriteArrayList<>();
+    MessagePublisher publisher = mock(MessagePublisher.class);
+    // The pending request consumes the whole drain deadline. Closing and
+    // writing its timeout observation must still fit the separate stop budget.
+    doAnswer(invocation -> {
+      Thread.sleep(100);
+      return null;
+    }).when(publisher).close(any(Duration.class));
+    OpenLoopLoadEngine engine = new OpenLoopLoadEngine(() -> publisher, observations::add,
+        time.scheduler, () -> time.now, time.clock, Duration.ofMillis(30));
+    engine.start(command(Duration.ofSeconds(2), 1, 42));
+    time.advanceTo(0);
+
+    engine.stop();
+
+    assertThat(engine.completion()).isCompleted();
+    assertThat(engine.outstandingRequests()).isZero();
+    assertThat(observations).singleElement().satisfies(observation -> {
+      assertThat(observation.success()).isFalse();
+      assertThat(observation.errorClass()).isEqualTo("java.util.concurrent.TimeoutException");
+    });
+    org.mockito.Mockito.verify(publisher).close(Duration.ZERO);
+    engine.close();
+  }
+
+  @Test
   void cannotFinishSuccessfullyOrRestartWhileObservationIsStillBeingWritten() throws Exception {
     VirtualTime time = new VirtualTime();
     FakePublisher publisher = new FakePublisher(time);
@@ -151,7 +179,7 @@ class OpenLoopLoadEngineTest {
     OpenLoopLoadEngine engine = new OpenLoopLoadEngine(() -> publisher, observation -> {
       entered.countDown();
       try {
-        if (!release.await(2, TimeUnit.SECONDS)) {
+        if (!release.await(5, TimeUnit.SECONDS)) {
           throw new IllegalStateException("test observer was not released");
         }
       } catch (InterruptedException exception) {

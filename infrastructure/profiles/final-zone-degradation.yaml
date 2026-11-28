@@ -1,0 +1,6 @@
+schemaVersion: 1
+name: final-zone-degradation
+brokers: [broker-1, broker-4]
+cpu: {cpus: 0.5}
+network: {egressMbit: 30, ingressMbit: 30, delayMs: 0, jitterMs: 0, lossPercent: 0}
+disk: {readMiBps: null, writeMiBps: null}

@@ -21,6 +21,7 @@ import ru.nsu.replicarecovery.load.metrics.RequestObservation;
 
 /** A single scheduling thread issues sends without waiting for their callbacks. */
 public final class OpenLoopLoadEngine implements AutoCloseable {
+  private static final Duration FINALIZATION_GRACE = Duration.ofSeconds(2);
   private final Supplier<MessagePublisher> publishers;
   private final Consumer<RequestObservation> observations;
   private final ScheduledExecutorService scheduler;
@@ -99,7 +100,11 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
     }
     requestFinish(run);
     try {
-      long remaining = Math.max(0, drainTimeout.toNanos() - (System.nanoTime() - stopStarted));
+      // The finisher may use the full drain timeout before recording unanswered
+      // requests and closing the producer. Its completion needs a separate,
+      // bounded grace; the request drain deadline itself is unchanged.
+      long remaining = Math.max(0, drainTimeout.plus(FINALIZATION_GRACE).toNanos()
+          - (System.nanoTime() - stopStarted));
       run.completion.get(remaining, TimeUnit.NANOSECONDS);
     } catch (TimeoutException exception) {
       IllegalStateException failure = new IllegalStateException("load did not finish before stop deadline", exception);

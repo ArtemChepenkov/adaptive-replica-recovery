@@ -1,0 +1,6 @@
+schemaVersion: 1
+name: final-network-disk
+brokers: [broker-4]
+cpu: {cpus: 0.5}
+network: {egressMbit: 20, ingressMbit: 20, delayMs: 0, jitterMs: 0, lossPercent: 0}
+disk: {readMiBps: 4, writeMiBps: 2}

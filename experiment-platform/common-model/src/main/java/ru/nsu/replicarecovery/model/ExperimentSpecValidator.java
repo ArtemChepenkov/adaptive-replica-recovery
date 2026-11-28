@@ -86,7 +86,8 @@ public final class ExperimentSpecValidator {
     if (execution != null) {
       require(execution.operation() != null, "recovery.execution.operation is required");
       if (execution.goal() != null) {
-        require(execution.goal().matches("[A-Za-z][A-Za-z0-9]*"), "recovery.execution.goal must be a goal name");
+        require(execution.goal().matches("[A-Za-z][A-Za-z0-9]*(,[A-Za-z][A-Za-z0-9]*)*"),
+            "recovery.execution.goal must contain comma-separated goal names");
       }
       if (execution.excludedTopics() != null) {
         try {

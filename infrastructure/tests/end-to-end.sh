@@ -53,7 +53,7 @@ wait_model() {
   for attempt in {1..90}; do
     if get "$cc/state?json=true" > "$proof/model-ready.json" &&
       jq -e --arg goal "$goal" --argjson n "$partitions" \
-        '.ExecutorState.state == "NO_TASK_IN_PROGRESS" and (.AnalyzerState.readyGoals | index($goal) != null)
+        '.ExecutorState.state == "NO_TASK_IN_PROGRESS" and (($goal | split(",")) - .AnalyzerState.readyGoals | length == 0)
         and .MonitorState.numTotalPartitions >= ($n + 15) and .MonitorState.numValidPartitions >= $n' \
         "$proof/model-ready.json" >/dev/null; then return 0; fi
     sleep 3
@@ -187,6 +187,8 @@ run_case() {
   cat "$proof/result.json" >> "$evidence/run-index.jsonl"
   echo "PASS $label ($outcome)"
 }
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return; fi
 
 order_seed=${TASK14_ORDER_SEED:-20260910}
 python3 - "$order_seed" > "$evidence/seed-order.json" <<'PYTHON'

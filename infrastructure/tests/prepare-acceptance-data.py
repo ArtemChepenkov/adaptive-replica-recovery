@@ -52,6 +52,14 @@ POSITIVE = (
     Topic("acceptance-normal-large", 128, ((1, 2, 3, 4),), ((1, 2, 3, 6),)),
 )
 NEGATIVE = Topic("acceptance-negative-safe", 32, ((1, 2, 3),) * 2, ((4, 2, 3),) * 2)
+FINAL_FAILURE = Topic("final-recovery", 192, balanced(12),
+                      ((1, 2, 6), (2, 1, 6), (4, 5, 6), (5, 4, 6)) * 3)
+FINAL_POSITIVE = (
+    Topic("final-critical", 32, ((1, 2, 3),), ((1, 4, 6),)),
+    Topic("final-degraded", 96, ((1, 2, 3),), ((1, 2, 6),)),
+    Topic("final-healthy", 32, ((4, 5, 3),), ((4, 5, 3),)),
+)
+FINAL_NEGATIVE = Topic("final-negative", 96, ((4, 2, 3),) * 6, ((4, 2, 3),) * 6)
 SCENARIOS = {
     "smoke-fixed": (FIXED,),
     "smoke-adaptive-step": (ADAPTIVE,),
@@ -59,6 +67,9 @@ SCENARIOS = {
     "domain-negative": (NEGATIVE,),
     "metrics-stale": (SIGNALS,),
     "unsatisfiable": (SIGNALS,),
+    "final-broker-failure": (FINAL_FAILURE,),
+    "final-domain-positive": FINAL_POSITIVE,
+    "final-domain-negative": (FINAL_NEGATIVE,),
 }
 BACKGROUND = {
     "acceptance-load": balanced(12),

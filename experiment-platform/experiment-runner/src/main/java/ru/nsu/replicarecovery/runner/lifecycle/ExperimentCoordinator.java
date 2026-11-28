@@ -157,6 +157,7 @@ public final class ExperimentCoordinator implements AutoCloseable {
     synchronized (run.control) { run.owner = Thread.currentThread(); }
     ExperimentOutcome outcome = ExperimentOutcome.COMPLETED;
     String reason = "RECOVERY_COMPLETED";
+    EarlyTelemetry earlyTelemetry = null;
     try {
       lab.beginExperiment(run.record.id(), (severity, message) ->
           store.appendEvent(run.record.id(), "lab", severity, message));
@@ -187,6 +188,13 @@ public final class ExperimentCoordinator implements AutoCloseable {
       checkpoint(run);
       store.transition(run.record.id(), ExperimentState.RUNNING);
       checkpoint(run);
+      RecoveryControlStatus initialObservation = cruise.observeBeforeRecovery(run.record.spec());
+      if (initialObservation != null) {
+        appendEarlyMetric(run, initialObservation);
+        store.appendEvent(run.record.id(), "runner", "INFO", "EARLY_TELEMETRY_STARTED pollInterval=" + pollInterval
+            + " throttle=requested_initial_limit");
+        earlyTelemetry = new EarlyTelemetry(run);
+      }
       Instant faultAt = clock.instant();
       lab.injectFault(run.record.spec().fault());
       Instant observedFault = lab.observedFaultAt();
@@ -203,6 +211,10 @@ public final class ExperimentCoordinator implements AutoCloseable {
       run.recoveryAttempted = true;
       String task = cruise.startRecovery(run.record.spec());
       store.appendEvent(run.record.id(), "cruise-control", "INFO", "RECOVERY_TASK " + task);
+      if (earlyTelemetry != null) {
+        earlyTelemetry.close();
+        earlyTelemetry = null;
+      }
       while (true) {
         checkpoint(run);
         checkLoad(run, load.status());
@@ -234,7 +246,7 @@ public final class ExperimentCoordinator implements AutoCloseable {
         }
         checkpoint(run);
         Instant timestamp = clock.instant();
-        store.appendMetric(run.record.id(), new ExperimentMetricRow(timestamp, sample.p99Ms(), sample.errorRate(),
+        appendMetric(run, new ExperimentMetricRow(timestamp, sample.p99Ms(), sample.errorRate(),
             sample.offeredRps(), sample.achievedRps(), status.throttleBytesPerSecond(), status.remainingBytes(),
             status.progressBytesPerSecond(), status.criticalPartitions(), status.safeState(),
             resources.brokerCpuPercent(), resources.brokerNetworkOutBytesPerSecond(), resources.brokerDiskWriteBytesPerSecond(),
@@ -262,6 +274,15 @@ public final class ExperimentCoordinator implements AutoCloseable {
       try { store.appendEvent(run.record.id(), "runner", "ERROR", exception.getClass().getSimpleName() + ": " + exception.getMessage()); }
       catch (RuntimeException ignored) { /* Cleanup is mandatory even when storage is unavailable. */ }
     } finally {
+      if (earlyTelemetry != null) {
+        try { earlyTelemetry.close(); }
+        catch (RuntimeException exception) {
+          outcome = ExperimentOutcome.FAILED;
+          reason = "EARLY_TELEMETRY_FAILED";
+          try { store.appendEvent(run.record.id(), "runner", "ERROR", exception.getMessage()); }
+          catch (RuntimeException ignored) { /* Cleanup still owns finalization. */ }
+        }
+      }
       synchronized (run.control) {
         run.cleaning = true;
         if (run.deadline != null) run.deadline.cancel(false);
@@ -300,6 +321,68 @@ public final class ExperimentCoordinator implements AutoCloseable {
     checkCancellation(run);
     lab.tick();
     checkCancellation(run);
+  }
+
+  private void appendEarlyMetric(Run run, RecoveryControlStatus observation) {
+    checkCancellation(run);
+    checkLoad(run, load.status());
+    LoadMetricsSnapshot sample = load.metrics();
+    validateMetrics(run, sample);
+    checkCancellation(run);
+    appendMetric(run, new ExperimentMetricRow(clock.instant(), sample.p99Ms(), sample.errorRate(),
+        sample.offeredRps(), sample.achievedRps(), observation.throttleBytesPerSecond(), null, null,
+        observation.criticalPartitions(), observation.safeState(), null, null, null, null));
+  }
+
+  private void appendMetric(Run run, ExperimentMetricRow row) {
+    if (run.lastMetricAt != null && !row.timestamp().isAfter(run.lastMetricAt)) {
+      throw new IllegalStateException("metric clock did not advance after the previous observation");
+    }
+    store.appendMetric(run.record.id(), row);
+    run.lastMetricAt = row.timestamp();
+  }
+
+  /** Observes actual Kafka risk while fault confirmation and the recovery POST block the worker. */
+  private final class EarlyTelemetry implements AutoCloseable {
+    private final Run run;
+    private final Thread thread;
+    private volatile boolean stopping;
+    private volatile Exception failure;
+
+    EarlyTelemetry(Run run) {
+      this.run = run;
+      thread = daemon(this::collect, "experiment-early-telemetry");
+      thread.start();
+    }
+
+    private void collect() {
+      try {
+        while (!stopping) {
+          TimeUnit.NANOSECONDS.sleep(pollInterval.toNanos());
+          if (stopping) break;
+          RecoveryControlStatus observation = cruise.observeBeforeRecovery(run.record.spec());
+          if (observation == null) throw new IllegalStateException("early Kafka observation is unavailable");
+          if (!stopping) appendEarlyMetric(run, observation);
+        }
+      } catch (Exception exception) {
+        if (!stopping) {
+          failure = exception;
+          run.owner.interrupt();
+        }
+      }
+    }
+
+    @Override public void close() {
+      stopping = true;
+      thread.interrupt();
+      boolean interrupted = Thread.interrupted();
+      while (thread.isAlive()) {
+        try { thread.join(); }
+        catch (InterruptedException exception) { interrupted = true; }
+      }
+      if (interrupted) Thread.currentThread().interrupt();
+      if (failure != null) throw new IllegalStateException("EARLY_TELEMETRY_FAILED: " + failure.getMessage(), failure);
+    }
   }
 
   private void checkCancellation(Run run) {
@@ -416,6 +499,7 @@ public final class ExperimentCoordinator implements AutoCloseable {
     boolean monitoringWarning;
     String loadId;
     RecoveryControlStatus lastRecovery;
+    Instant lastMetricAt;
     Map<String, Object> lastDecision;
     ScheduledFuture<?> deadline;
     Run(ExperimentRecord record, long startedNanos) { this.record = record; this.startedNanos = startedNanos; }
