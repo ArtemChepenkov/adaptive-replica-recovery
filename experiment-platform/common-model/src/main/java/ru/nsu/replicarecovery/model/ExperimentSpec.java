@@ -11,6 +11,11 @@ public record ExperimentSpec(
     LoadSpec load,
     RecoverySpec recovery,
     ResourceSpec resources,
-    FaultSpec fault) {
+    FaultSpec fault,
+    MeasurementSpec measurement) {
+  public ExperimentSpec(int schemaVersion, String name, Duration timeout, long seed,
+      SloSpec slo, LoadSpec load, RecoverySpec recovery, ResourceSpec resources, FaultSpec fault) {
+    this(schemaVersion, name, timeout, seed, slo, load, recovery, resources, fault, null);
+  }
 }
 

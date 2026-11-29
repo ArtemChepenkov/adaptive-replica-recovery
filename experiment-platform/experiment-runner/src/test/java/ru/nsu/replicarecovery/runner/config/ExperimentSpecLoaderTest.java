@@ -93,7 +93,7 @@ class ExperimentSpecLoaderTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"2", "1.0", "\"1\"", "null", "true"})
+  @ValueSource(strings = {"3", "1.0", "\"1\"", "null", "true"})
   void rejectsMissingOrUnsupportedSchemaBeforeBinding(String schema) {
     assertThatThrownBy(() -> loader.load("schemaVersion: " + schema + "\nload: invalid"))
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("schemaVersion");

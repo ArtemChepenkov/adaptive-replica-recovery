@@ -17,11 +17,52 @@ class ExperimentSpecValidatorTest {
 
   @Test
   void rejectsUnknownSchemaVersion() {
-    ExperimentSpec spec = Fixtures.validSpecWithSchemaVersion(2);
+    ExperimentSpec spec = Fixtures.validSpecWithSchemaVersion(3);
 
     assertThatThrownBy(() -> validator.validate(spec))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Unsupported schemaVersion: 2");
+        .hasMessage("Unsupported schemaVersion: 3");
+  }
+
+  @Test
+  void schemaTwoRequiresExplicitControlAndMeasurement() {
+    assertThatThrownBy(() -> validator.validate(Fixtures.validSpecWithSchemaVersion(2)))
+        .hasMessageContaining("recovery.control");
+    var legacy = Fixtures.validSpec();
+    var recovery = controlledRecovery(RecoveryControlSpec.pilotDefaults(RecoveryControlSpec.Mode.COORDINATED), null);
+    var noMeasurement = new ExperimentSpec(2, legacy.name(), legacy.timeout(), legacy.seed(),
+        legacy.slo(), legacy.load(), recovery, legacy.resources(), legacy.fault());
+    assertThatThrownBy(() -> validator.validate(noMeasurement)).hasMessageContaining("measurement");
+  }
+
+  @Test
+  void schemaOneRejectsNewControlInsteadOfSilentlyChangingItsAlgorithm() {
+    var legacy = Fixtures.validSpec();
+    var recovery = controlledRecovery(RecoveryControlSpec.pilotDefaults(RecoveryControlSpec.Mode.COORDINATED), null);
+    var incompatible = new ExperimentSpec(1, legacy.name(), legacy.timeout(), legacy.seed(),
+        legacy.slo(), legacy.load(), recovery, legacy.resources(), legacy.fault());
+    assertThatThrownBy(() -> validator.validate(incompatible)).hasMessageContaining("recovery.control");
+    var incompatibleMeasurement = new ExperimentSpec(1, legacy.name(), legacy.timeout(), legacy.seed(),
+        legacy.slo(), legacy.load(), legacy.recovery(), legacy.resources(), legacy.fault(), MeasurementSpec.pilotDefaults());
+    assertThatThrownBy(() -> validator.validate(incompatibleMeasurement)).hasMessageContaining("measurement");
+  }
+
+  @Test
+  void schemaTwoUsesAuthoritativeByteSettingsInsteadOfLegacyRatePlaceholders() {
+    var legacy = Fixtures.validSpec();
+    var recovery = controlledRecovery(RecoveryControlSpec.pilotDefaults(RecoveryControlSpec.Mode.COORDINATED), null);
+    var spec = new ExperimentSpec(2, legacy.name(), legacy.timeout(), legacy.seed(), legacy.slo(),
+        legacy.load(), recovery, legacy.resources(), legacy.fault(), MeasurementSpec.pilotDefaults());
+    assertThatCode(() -> validator.validate(spec)).doesNotThrowAnyException();
+  }
+
+  @Test
+  void schemaTwoHonorsTheConfiguredGlobalHardCap() {
+    var execution = new RecoveryExecutionSpec(RecoveryExecutionSpec.Operation.REBALANCE,
+        null, null, 2, 1, null, null, null);
+    var recovery = controlledRecovery(RecoveryControlSpec.pilotDefaults(RecoveryControlSpec.Mode.COORDINATED), execution);
+    assertThatThrownBy(() -> ExperimentSpecValidator.validateRecovery(recovery))
+        .hasMessageContaining("recovery.control.concurrency");
   }
 
   @Test
@@ -107,6 +148,11 @@ class ExperimentSpecValidatorTest {
 
     assertThatThrownBy(() -> validator.validate(spec))
         .hasMessage("safeFallbackThrottleMiBps must be between minThrottleMiBps and maxThrottleMiBps");
+  }
+
+  private static RecoverySpec controlledRecovery(RecoveryControlSpec control, RecoveryExecutionSpec execution) {
+    return new RecoverySpec(null, false, true, 0, 0, 0, 0, 0, 0,
+        null, null, null, 0, 0, 0, 0, null, 0, 0, 0, 3, 3, execution, control);
   }
 }
 

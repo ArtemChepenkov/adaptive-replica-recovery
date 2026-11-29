@@ -358,6 +358,12 @@ public final class FileExperimentResultStore implements ExperimentResultStore {
       if (tree.path("spec").path("recovery") instanceof ObjectNode recovery && !recovery.has("execution")) {
         recovery.putNull("execution");
       }
+      if (tree.path("spec") instanceof ObjectNode spec && spec.path("schemaVersion").asInt() == 1) {
+        if (!spec.has("measurement")) spec.putNull("measurement");
+        if (spec.path("recovery") instanceof ObjectNode recovery && !recovery.has("control")) {
+          recovery.putNull("control");
+        }
+      }
       ExperimentRecord record = json.treeToValue(tree, ExperimentRecord.class);
       if (record.schemaVersion() != 1 || !id.equals(record.id()) || record.state() == null
           || record.plannedOutcome() == null || record.createdAt() == null || record.updatedAt() == null

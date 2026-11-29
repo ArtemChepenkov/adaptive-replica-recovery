@@ -46,6 +46,8 @@ class FileExperimentResultStoreTest {
     Path path = root.resolve("legacy/experiment.json");
     var tree = json.readTree(path.toFile());
     ((ObjectNode) tree.at("/spec/recovery")).remove("execution");
+    ((ObjectNode) tree.at("/spec/recovery")).remove("control");
+    ((ObjectNode) tree.at("/spec")).remove("measurement");
     json.writeValue(path.toFile(), tree);
     assertThat(store.get("legacy").spec()).isEqualTo(spec());
 

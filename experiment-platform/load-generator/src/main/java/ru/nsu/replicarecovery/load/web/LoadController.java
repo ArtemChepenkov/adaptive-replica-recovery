@@ -1,5 +1,6 @@
 package ru.nsu.replicarecovery.load.web;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -13,9 +14,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import ru.nsu.replicarecovery.load.core.LoadCommand;
 import ru.nsu.replicarecovery.load.metrics.LoadMetricsService;
+import ru.nsu.replicarecovery.load.metrics.ObservationAccumulator;
 import ru.nsu.replicarecovery.load.metrics.LoadMetricsService.LoadStatus;
 import ru.nsu.replicarecovery.model.ControlSettingsSnapshot;
 import ru.nsu.replicarecovery.model.LoadMetricsSnapshot;
+import ru.nsu.replicarecovery.model.ObservationBarrier;
+import ru.nsu.replicarecovery.model.ObservationSnapshotV2;
 
 @RestController
 @RequestMapping("/api/load")
@@ -30,7 +34,7 @@ public class LoadController {
   public ResponseEntity<LoadStatus> start(@RequestBody LoadStartRequest request) {
     request.validate();
     return ResponseEntity.accepted().body(service.start(new LoadCommand(request.load(), request.seed()),
-        new ControlSettingsSnapshot(request.slo(), request.recovery())));
+        new ControlSettingsSnapshot(request.slo(), request.recovery()), request.measurement()));
   }
 
   @PostMapping("/stop")
@@ -54,7 +58,26 @@ public class LoadController {
     return service.history();
   }
 
-  @ExceptionHandler(LoadMetricsService.RunConflictException.class)
+  @GetMapping("/v2/metrics/current")
+  public ObservationSnapshotV2 currentV2() {
+    return service.currentV2();
+  }
+
+  @PostMapping("/v2/barriers")
+  public ObservationBarrier captureBarrier(@RequestBody BarrierRequest request) {
+    if (request.loadSessionId() == null || request.loadSessionId().isBlank()
+        || request.sourceInstanceId() == null || request.sourceInstanceId().isBlank()
+        || request.actionGeneration() == null || !request.actionGeneration().isIntegralNumber()
+        || !request.actionGeneration().canConvertToLong() || request.actionGeneration().longValue() < 0) {
+      throw new IllegalArgumentException("barrier requires session, source and non-negative actionGeneration");
+    }
+    return service.captureBarrier(request.loadSessionId(), request.sourceInstanceId(), request.actionGeneration().longValue());
+  }
+
+  public record BarrierRequest(String loadSessionId, String sourceInstanceId, JsonNode actionGeneration) { }
+
+  @ExceptionHandler({LoadMetricsService.RunConflictException.class,
+      ObservationAccumulator.BarrierConflictException.class})
   public ResponseEntity<Map<String, String>> conflict(RuntimeException exception) {
     return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", exception.getMessage()));
   }

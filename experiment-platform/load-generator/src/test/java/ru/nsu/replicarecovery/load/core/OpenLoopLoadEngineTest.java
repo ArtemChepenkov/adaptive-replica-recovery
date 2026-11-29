@@ -293,6 +293,107 @@ class OpenLoopLoadEngineTest {
     assertThat(fixture.engine.isRunning()).isFalse();
   }
 
+  @Test
+  void versionTwoCountersExposeSchedulerBacklogWithoutRunningScheduledSends() {
+    VirtualTime time = new VirtualTime();
+    FakePublisher publisher = new FakePublisher(time);
+    OpenLoopLoadEngine engine = new OpenLoopLoadEngine(() -> publisher, observation -> { },
+        time.scheduler, () -> time.now, time.clock, Duration.ofMillis(30), "session", "source");
+    engine.start(command(Duration.ofSeconds(2), 100, 42));
+    time.now = 500_000_000L;
+
+    assertThat(engine.counters().planned()).isEqualTo(51);
+    assertThat(engine.counters().actuallySubmitted()).isZero();
+    assertThat(engine.elapsedNanos()).isEqualTo(time.now);
+    engine.stop();
+    time.now = 1_000_000_000L;
+    assertThat(engine.counters().planned()).isEqualTo(51);
+    engine.close();
+  }
+
+  @Test
+  void versionTwoUsesPlannedClockDespiteLateSubmissionAndUtcCorrection() {
+    VirtualTime time = new VirtualTime();
+    FakePublisher publisher = new FakePublisher(time);
+    List<RequestObservation> observations = new CopyOnWriteArrayList<>();
+    OpenLoopLoadEngine engine = new OpenLoopLoadEngine(() -> publisher, observations::add,
+        time.scheduler, () -> time.now, time.clock, Duration.ofMillis(30), "session", "source");
+    engine.start(command(Duration.ofSeconds(2), 1, 42));
+    time.now = 500_000_000L;
+    time.advanceTo(500_000_000L);
+    when(time.clock.instant()).thenReturn(Instant.parse("2020-01-01T00:00:00Z"));
+    time.now = 800_000_000L;
+    publisher.completeAll();
+
+    assertThat(observations).singleElement().satisfies(observation -> {
+      assertThat(observation.plannedElapsedNanos()).isZero();
+      assertThat(observation.submittedElapsedNanos()).isEqualTo(500_000_000L);
+      assertThat(observation.completedElapsedNanos()).isEqualTo(800_000_000L);
+      assertThat(observation.latencyMicros()).isEqualTo(800_000);
+      assertThat(observation.loadSessionId()).isEqualTo("session");
+      assertThat(observation.sourceInstanceId()).isEqualTo("source");
+      assertThat(observation.outcome()).isEqualTo(RequestObservation.Outcome.SUCCESS);
+    });
+    assertThat(engine.counters().completed()).isEqualTo(1);
+    assertThat(engine.counters().successful()).isEqualTo(1);
+    assertThat(engine.pendingRequests().sample(time.now, -1, 1).count()).isZero();
+    engine.close();
+  }
+
+  @Test
+  void versionTwoDistinguishesUnconfirmedDrainOutcomesAndIgnoresLateCallbacks() {
+    VirtualTime time = new VirtualTime();
+    FakePublisher publisher = new FakePublisher(time);
+    List<RequestObservation> observations = new CopyOnWriteArrayList<>();
+    OpenLoopLoadEngine engine = new OpenLoopLoadEngine(() -> publisher, observations::add,
+        time.scheduler, () -> time.now, time.clock, Duration.ofMillis(1), "session", "source");
+    engine.start(command(Duration.ofSeconds(2), 1, 42));
+    time.advanceTo(0);
+    engine.stop();
+    publisher.completeAll();
+
+    assertThat(observations).singleElement().satisfies(observation ->
+        assertThat(observation.outcome()).isEqualTo(RequestObservation.Outcome.UNKNOWN));
+    assertThat(engine.counters().completed()).isZero();
+    assertThat(engine.counters().successful()).isZero();
+    assertThat(engine.pendingRequests().sample(1, -1, 1).count()).isZero();
+    engine.close();
+  }
+
+  @Test
+  void versionTwoCountsAKnownProducerTimeoutAsACompletedError() {
+    VirtualTime time = new VirtualTime();
+    FakePublisher publisher = new FakePublisher(time);
+    List<RequestObservation> observations = new CopyOnWriteArrayList<>();
+    OpenLoopLoadEngine engine = new OpenLoopLoadEngine(() -> publisher, observations::add,
+        time.scheduler, () -> time.now, time.clock, Duration.ofMillis(1), "session", "source");
+    engine.start(command(Duration.ofSeconds(2), 1, 42));
+    time.advanceTo(0);
+    publisher.submissions.get(0).callback().accept(new java.util.concurrent.TimeoutException("producer delivery timeout"));
+    engine.stop();
+
+    assertThat(observations).singleElement().satisfies(observation -> {
+      assertThat(observation.outcome()).isEqualTo(RequestObservation.Outcome.ERROR);
+      assertThat(observation.errorClass()).isEqualTo("java.util.concurrent.TimeoutException");
+    });
+    assertThat(engine.counters().completed()).isEqualTo(1);
+    assertThat(engine.counters().successful()).isZero();
+    engine.close();
+  }
+
+  @Test
+  void permitsThirtySecondDrainOnlyThroughTheExplicitVersionTwoConstructor() {
+    VirtualTime time = new VirtualTime();
+    MessagePublisher publisher = mock(MessagePublisher.class);
+    assertThatThrownBy(() -> new OpenLoopLoadEngine(() -> publisher, ignored -> { },
+        time.scheduler, () -> time.now, time.clock, Duration.ofSeconds(30)))
+        .isInstanceOf(IllegalArgumentException.class);
+    try (OpenLoopLoadEngine ignored = new OpenLoopLoadEngine(() -> publisher, observation -> { },
+        time.scheduler, () -> time.now, time.clock, Duration.ofSeconds(30), "session", "source")) {
+      assertThat(ignored.isRunning()).isFalse();
+    }
+  }
+
   private static LoadCommand command(Duration duration, long rate, long seed) {
     return new LoadCommand(new LoadSpec(LoadMode.CONSTANT, 128,
         List.of(new LoadSegment(duration, rate))), seed);

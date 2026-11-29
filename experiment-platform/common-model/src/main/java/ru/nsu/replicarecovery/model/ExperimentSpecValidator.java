@@ -8,12 +8,22 @@ import java.util.regex.PatternSyntaxException;
 public final class ExperimentSpecValidator {
   public void validate(ExperimentSpec spec) {
     require(spec != null, "experiment spec must not be null");
-    require(spec.schemaVersion() == 1, "Unsupported schemaVersion: " + spec.schemaVersion());
+    require(spec.schemaVersion() == 1 || spec.schemaVersion() == 2,
+        "Unsupported schemaVersion: " + spec.schemaVersion());
     requireNotBlank(spec.name(), "name must not be blank");
     requirePositive(spec.timeout(), "timeout must be positive");
 
     validateSlo(spec.slo());
     validateLoad(spec.load());
+    require(spec.recovery() != null, "recovery must not be null");
+    if (spec.schemaVersion() == 1) {
+      require(spec.recovery().control() == null, "recovery.control requires schemaVersion 2");
+      require(spec.measurement() == null, "measurement requires schemaVersion 2");
+    } else {
+      require(spec.recovery().control() != null, "recovery.control is required for schemaVersion 2");
+      require(spec.measurement() != null, "measurement is required for schemaVersion 2");
+      spec.measurement().validate();
+    }
     validateRecovery(spec.recovery());
     validateResources(spec.resources());
     validateFault(spec.fault(), spec.timeout());
@@ -45,8 +55,7 @@ public final class ExperimentSpecValidator {
     }
   }
 
-  public static void validateRecovery(RecoverySpec recovery) {
-    require(recovery != null, "recovery must not be null");
+  private static void validateLegacyThrottle(RecoverySpec recovery) {
     requireNotBlank(recovery.throttlePolicy(), "throttlePolicy must not be blank");
     require(recovery.minThrottleMiBps() > 0, "minThrottleMiBps must be positive");
     require(
@@ -77,6 +86,16 @@ public final class ExperimentSpecValidator {
         "progressFloorMiBps must be between minThrottleMiBps and maxThrottleMiBps");
     require(recovery.minProgressMiBps() > 0, "minProgressMiBps must be positive");
     require(recovery.noProgressWindows() > 0, "noProgressWindows must be positive");
+  }
+
+  public static void validateRecovery(RecoverySpec recovery) {
+    require(recovery != null, "recovery must not be null");
+    if (recovery.control() == null) {
+      validateLegacyThrottle(recovery);
+    } else {
+      Integer hardMax = recovery.execution() == null ? null : recovery.execution().maxClusterMovements();
+      recovery.control().validate(hardMax == null ? Integer.MAX_VALUE : hardMax);
+    }
     require(recovery.requiredCopies() > 0, "requiredCopies must be positive");
     require(recovery.requiredDomains() > 0, "requiredDomains must be positive");
     require(
@@ -104,6 +123,9 @@ public final class ExperimentSpecValidator {
         require(execution.brokerId() != null && execution.brokerId() >= 0,
             "recovery.execution.brokerId is required for REMOVE_BROKER");
         require(!recovery.adaptiveThrottleEnabled(), "adaptive throttling requires REBALANCE");
+        require(recovery.control() == null || (recovery.control().mode() != RecoveryControlSpec.Mode.COORDINATED
+            && recovery.control().mode() != RecoveryControlSpec.Mode.COORDINATED_RATE_ONLY),
+            "recovery.control.mode requires REBALANCE for coordinated control");
         require(execution.destinationBrokerIds() == null, "recovery.execution.destinationBrokerIds requires REBALANCE");
       } else {
         require(execution.brokerId() == null, "recovery.execution.brokerId requires REMOVE_BROKER");
