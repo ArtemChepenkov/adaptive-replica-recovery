@@ -61,6 +61,20 @@ class RawRequestLogTest {
   }
 
   @Test
+  void versionTwoAppendsTimingAndOutcomeWithoutChangingTheFirstSixColumns() throws Exception {
+    Path path = temporary.resolve("v2-requests.csv");
+    try (RawRequestLog log = new RawRequestLog(path, ignored -> { }, 2)) {
+      log.record(new RequestObservation(Instant.parse("2026-10-27T00:00:00.123456Z"), 1,
+          2_000, false, "timeout", 1024, 0L, 500_000L, 2_000_000L,
+          "session", "source", RequestObservation.Outcome.UNKNOWN));
+    }
+    List<String> lines = Files.readAllLines(path);
+    assertThat(lines.get(0)).startsWith(RawRequestLog.HEADER.stripTrailing() + ",schemaVersion,");
+    assertThat(lines.get(1)).isEqualTo(
+        "1793059200123,1,2000,false,timeout,1024,2,session,source,0,500000,2000000,UNKNOWN");
+  }
+
+  @Test
   void flushesEverySecondAndAtCloseWithoutSleeping() {
     StringWriter output = new StringWriter();
     BufferedWriter writer = new BufferedWriter(output);

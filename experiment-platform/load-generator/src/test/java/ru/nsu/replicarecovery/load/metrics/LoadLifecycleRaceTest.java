@@ -35,6 +35,33 @@ class LoadLifecycleRaceTest {
   @TempDir Path directory;
 
   @Test
+  void completedEngineCannotCaptureBarrierWhileItsArchiveIsStillClosing() throws Exception {
+    RawRequestLog raw = mock(RawRequestLog.class);
+    CountDownLatch closing = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      closing.countDown();
+      if (!release.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("archive close was not released");
+      return null;
+    }).when(raw).close();
+    try (var service = new LoadMetricsService(() -> publisher(new CountDownLatch(1)), directory,
+        Clock.systemUTC(), (path, failure) -> raw)) {
+      service.start(command(Duration.ofMillis(10)), ObservationAccumulatorTest.settings());
+      try {
+        assertThat(closing.await(3, TimeUnit.SECONDS)).isTrue();
+        var snapshot = service.currentV2();
+        assertThatThrownBy(() -> service.captureBarrier(snapshot.loadSessionId(),
+            snapshot.sourceInstanceId(), 7)).isInstanceOf(LoadMetricsService.RunConflictException.class);
+        assertThatThrownBy(() -> service.start(command(Duration.ofMillis(10)), ObservationAccumulatorTest.settings()))
+            .isInstanceOf(LoadMetricsService.RunConflictException.class);
+      } finally {
+        release.countDown();
+      }
+      service.completion().get(3, TimeUnit.SECONDS);
+    }
+  }
+
+  @Test
   void stopReturnsWhileBlockedLogCloseKeepsRestartForbidden() throws Exception {
     RawRequestLog raw = mock(RawRequestLog.class);
     CountDownLatch closing = new CountDownLatch(1);
@@ -80,6 +107,47 @@ class LoadLifecycleRaceTest {
       var completed = service.completion().get(3, TimeUnit.SECONDS);
       assertThat(completed.state()).isEqualTo("STOPPED");
       assertThat(completed.cleanupComplete()).isTrue();
+    }
+  }
+
+  @Test
+  void concurrentVersionTwoStopAndBarrierLeaveNoActiveSource() throws Exception {
+    var callers = Executors.newFixedThreadPool(2);
+    var go = new CountDownLatch(1);
+    try (var service = new LoadMetricsService(() -> publisher(new CountDownLatch(1)), directory,
+        Clock.systemUTC())) {
+      service.start(command(Duration.ofSeconds(30)), ObservationAccumulatorTest.settings());
+      var snapshot = service.currentV2();
+      var capture = CompletableFuture.supplyAsync(() -> {
+        try {
+          go.await();
+          service.captureBarrier(snapshot.loadSessionId(), snapshot.sourceInstanceId(), 7);
+          return true;
+        } catch (LoadMetricsService.RunConflictException stopped) {
+          return false;
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          throw new IllegalStateException(interrupted);
+        }
+      }, callers);
+      var stopping = CompletableFuture.runAsync(() -> {
+        try {
+          go.await();
+          service.stop();
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          throw new IllegalStateException(interrupted);
+        }
+      }, callers);
+      go.countDown();
+      boolean captured = capture.get(3, TimeUnit.SECONDS);
+      stopping.get(3, TimeUnit.SECONDS);
+      assertThat(service.completion().get(3, TimeUnit.SECONDS).cleanupComplete()).isTrue();
+      if (captured) assertThat(service.currentV2().barrier().actionGeneration()).isEqualTo(7);
+      assertThatThrownBy(() -> service.captureBarrier(snapshot.loadSessionId(), snapshot.sourceInstanceId(), 8))
+          .isInstanceOf(LoadMetricsService.RunConflictException.class);
+    } finally {
+      callers.shutdownNow();
     }
   }
 

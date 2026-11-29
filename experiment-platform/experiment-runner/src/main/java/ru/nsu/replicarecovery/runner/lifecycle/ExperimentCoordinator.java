@@ -67,6 +67,10 @@ public final class ExperimentCoordinator implements AutoCloseable {
   }
 
   public ExperimentRecord start(ExperimentSpec spec) {
+    // Remove only when V2 actuation and its measurement lifecycle are integrated (V2 Tasks 10–11).
+    if (spec != null && spec.schemaVersion() == 2) {
+      throw new IllegalArgumentException("schemaVersion 2 execution is not enabled until coordinated integration is complete");
+    }
     if (!admission.tryLock()) throw new BusyException("another experiment or reset is in progress");
     try {
       if (closed || blocked || (active != null && !active.done.isDone())) {

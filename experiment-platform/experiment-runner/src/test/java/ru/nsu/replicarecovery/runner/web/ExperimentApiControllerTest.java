@@ -87,7 +87,7 @@ class ExperimentApiControllerTest {
   @Test
   void describesInvalidSchemaAndMalformedDocumentsAsProblems() throws Exception {
     mvc.perform(post("/api/experiments").contentType("application/x-yaml")
-        .content(YAML.replace("schemaVersion: 1", "schemaVersion: 2")))
+        .content(YAML.replace("schemaVersion: 1", "schemaVersion: 3")))
         .andExpect(status().isBadRequest())
         .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
         .andExpect(jsonPath("$.status").value(400))

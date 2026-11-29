@@ -1,5 +1,6 @@
 package ru.nsu.replicarecovery.load.core;
 
+import java.math.BigInteger;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Random;
@@ -18,6 +19,7 @@ import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import ru.nsu.replicarecovery.load.metrics.RequestObservation;
+import ru.nsu.replicarecovery.load.metrics.PendingRequestTracker;
 
 /** A single scheduling thread issues sends without waiting for their callbacks. */
 public final class OpenLoopLoadEngine implements AutoCloseable {
@@ -33,7 +35,10 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
   private final LongSupplier nanoTime;
   private final Clock clock;
   private final Duration drainTimeout;
-  private Run active;
+  private final String loadSessionId;
+  private final String sourceInstanceId;
+  private final PendingRequestTracker pendingTracker = new PendingRequestTracker();
+  private volatile Run active;
   private boolean closed;
 
   public OpenLoopLoadEngine(
@@ -43,19 +48,38 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
 
   public OpenLoopLoadEngine(Supplier<MessagePublisher> publishers,
       Consumer<RequestObservation> observations, Clock clock) {
-    this(publishers, observations, Executors.newSingleThreadScheduledExecutor(action -> {
-      Thread thread = new Thread(action, "open-loop-load");
-      thread.setDaemon(true);
-      return thread;
-    }), System::nanoTime, clock, Duration.ofSeconds(10));
+    this(publishers, observations, newScheduler(), System::nanoTime, clock, Duration.ofSeconds(10));
+  }
+
+  public OpenLoopLoadEngine(Supplier<MessagePublisher> publishers, Consumer<RequestObservation> observations,
+      Clock clock, LongSupplier nanoTime, String loadSessionId, String sourceInstanceId, Duration drainTimeout) {
+    this(publishers, observations, newScheduler(), nanoTime, clock, drainTimeout, loadSessionId, sourceInstanceId);
   }
 
   // Virtual scheduling and short drain deadlines keep unit tests independent of wall time.
   OpenLoopLoadEngine(Supplier<MessagePublisher> publishers,
       Consumer<RequestObservation> observations, ScheduledExecutorService scheduler,
       LongSupplier nanoTime, Clock clock, Duration drainTimeout) {
-    if (drainTimeout.isNegative() || drainTimeout.compareTo(Duration.ofSeconds(10)) > 0) {
-      throw new IllegalArgumentException("drainTimeout must be in [0, 10 seconds]");
+    this(publishers, observations, scheduler, nanoTime, clock, drainTimeout, null, null, false);
+  }
+
+  OpenLoopLoadEngine(Supplier<MessagePublisher> publishers, Consumer<RequestObservation> observations,
+      ScheduledExecutorService scheduler, LongSupplier nanoTime, Clock clock, Duration drainTimeout,
+      String loadSessionId, String sourceInstanceId) {
+    this(publishers, observations, scheduler, nanoTime, clock, drainTimeout, loadSessionId, sourceInstanceId, true);
+  }
+
+  private OpenLoopLoadEngine(Supplier<MessagePublisher> publishers, Consumer<RequestObservation> observations,
+      ScheduledExecutorService scheduler, LongSupplier nanoTime, Clock clock, Duration drainTimeout,
+      String loadSessionId, String sourceInstanceId, boolean versionTwo) {
+    int maxDrainSeconds = versionTwo ? 30 : 10;
+    if (drainTimeout == null || drainTimeout.isNegative()
+        || drainTimeout.compareTo(Duration.ofSeconds(maxDrainSeconds)) > 0) {
+      throw new IllegalArgumentException("drainTimeout must be in [0, " + maxDrainSeconds + " seconds]");
+    }
+    if (versionTwo && (loadSessionId == null || loadSessionId.isBlank()
+        || sourceInstanceId == null || sourceInstanceId.isBlank())) {
+      throw new IllegalArgumentException("version-two loadSessionId and sourceInstanceId are required");
     }
     this.publishers = publishers;
     this.observations = observations;
@@ -63,6 +87,8 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
     this.nanoTime = nanoTime;
     this.clock = clock;
     this.drainTimeout = drainTimeout;
+    this.loadSessionId = loadSessionId;
+    this.sourceInstanceId = sourceInstanceId;
   }
 
   public synchronized void start(LoadCommand command) {
@@ -80,9 +106,37 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
     return active != null && !active.completion.isDone();
   }
 
+  /** Read without taking the send monitor, including while archive finalization is pending. */
+  public boolean hasCompleted() {
+    Run run = active;
+    return run != null && run.completion.isDone();
+  }
+
   public synchronized int outstandingRequests() {
     return active == null ? 0 : active.pending.size();
   }
+
+  /** Reads the same source-local clock used by request timestamps without the send monitor. */
+  public long elapsedNanos() {
+    Run run = active;
+    return run == null ? 0 : Math.max(0, nanoTime.getAsLong() - run.startedAt);
+  }
+
+  /** This stable tracker is usable before start; only epoch closure should consume its sample. */
+  public PendingRequestTracker pendingRequests() { return pendingTracker; }
+
+  public Counters counters() {
+    Run run = active;
+    if (run == null) return new Counters(0, 0, 0, 0, 0);
+    synchronized (run.counterMonitor) {
+      long elapsed = Math.max(0, nanoTime.getAsLong() - run.startedAt);
+      long plannedUntil = run.stoppedElapsedNanos < 0 ? elapsed : Math.min(elapsed, run.stoppedElapsedNanos);
+      return new Counters(Math.max(run.submitted, plannedCount(run.command, plannedUntil)),
+          run.submitted, run.completed, run.successful, elapsed);
+    }
+  }
+
+  public record Counters(long planned, long actuallySubmitted, long completed, long successful, long elapsedNanos) { }
 
   public synchronized CompletableFuture<Void> completion() {
     return active == null ? CompletableFuture.completedFuture(null) : active.completion.copy();
@@ -158,8 +212,14 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
       return;
     }
     long sequence = run.sequence++;
-    Pending request = new Pending(deadline);
+    long submittedElapsed = Math.max(0, nanoTime.getAsLong() - run.startedAt);
+    Pending request = new Pending(deadline, submittedElapsed);
     run.pending.put(sequence, request);
+    pendingTracker.planned(sequence, deadline);
+    pendingTracker.submitted(sequence, submittedElapsed);
+    synchronized (run.counterMonitor) {
+      run.submitted++;
+    }
     try {
       run.publisher.send(run.command.seed(), sequence, run.payload,
           error -> complete(run, sequence, request, error));
@@ -172,14 +232,31 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
   }
 
   private void complete(Run run, long sequence, Pending request, Exception error) {
+    complete(run, sequence, request, error,
+        error == null ? RequestObservation.Outcome.SUCCESS : RequestObservation.Outcome.ERROR);
+  }
+
+  private void complete(Run run, long sequence, Pending request, Exception error, RequestObservation.Outcome outcome) {
     if (!request.completed.compareAndSet(false, true)) {
       return;
     }
     long elapsed = nanoTime.getAsLong() - run.startedAt;
+    synchronized (run.counterMonitor) {
+      // A local drain deadline does not establish the producer's eventual outcome.
+      // Legacy observers retain their original locally-timed-out request semantics.
+      if (loadSessionId == null || outcome != RequestObservation.Outcome.UNKNOWN) {
+        run.completed++;
+        if (error == null) run.successful++;
+      }
+    }
+    pendingTracker.complete(sequence);
     try {
       observations.accept(new RequestObservation(clock.instant(), sequence,
           Math.max(0, elapsed - request.deadline) / 1_000,
-          error == null, error == null ? null : error.getClass().getName(), run.payload.length));
+          error == null, error == null ? null : error.getClass().getName(), run.payload.length,
+          loadSessionId == null ? null : request.deadline,
+          loadSessionId == null ? null : request.submittedElapsedNanos,
+          loadSessionId == null ? null : elapsed, loadSessionId, sourceInstanceId, outcome));
     } catch (RuntimeException exception) {
       synchronized (this) {
         run.failure = exception;
@@ -198,6 +275,9 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
   // Called with the engine monitor held, so no send can begin after it returns.
   private void stopScheduling(Run run) {
     run.accepting = false;
+    synchronized (run.counterMonitor) {
+      if (run.stoppedElapsedNanos < 0) run.stoppedElapsedNanos = Math.max(0, nanoTime.getAsLong() - run.startedAt);
+    }
     if (run.next != null) {
       run.next.cancel(false);
     }
@@ -229,7 +309,7 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
         }
       }
       run.pending.forEach((sequence, request) -> complete(run, sequence, request,
-          new TimeoutException("request did not complete before the stop deadline")));
+          new TimeoutException("request did not complete before the stop deadline"), RequestObservation.Outcome.UNKNOWN));
       if (!run.pending.isEmpty()) {
         run.failure = new IllegalStateException("observation processing exceeded the stop deadline");
       }
@@ -257,10 +337,12 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
 
   private static final class Pending {
     final long deadline;
+    final long submittedElapsedNanos;
     final AtomicBoolean completed = new AtomicBoolean();
 
-    Pending(long deadline) {
+    Pending(long deadline, long submittedElapsedNanos) {
       this.deadline = deadline;
+      this.submittedElapsedNanos = submittedElapsedNanos;
     }
   }
 
@@ -272,6 +354,7 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
     final long startedAt;
     final ConcurrentHashMap<Long, Pending> pending = new ConcurrentHashMap<>();
     final Object drainMonitor = new Object();
+    final Object counterMonitor = new Object();
     final AtomicBoolean finishRequested = new AtomicBoolean();
     final CompletableFuture<Void> completion = new CompletableFuture<>();
     volatile RuntimeException failure;
@@ -279,6 +362,10 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
     ScheduledFuture<?> next;
     boolean accepting = true;
     long sequence;
+    long submitted;
+    long completed;
+    long successful;
+    long stoppedElapsedNanos = -1;
 
     Run(LoadCommand command, RateSchedule schedule, byte[] payload,
         MessagePublisher publisher, long startedAt) {
@@ -288,5 +375,31 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
       this.publisher = publisher;
       this.startedAt = startedAt;
     }
+  }
+
+  private static ScheduledExecutorService newScheduler() {
+    return Executors.newSingleThreadScheduledExecutor(action -> {
+      Thread thread = new Thread(action, "open-loop-load");
+      thread.setDaemon(true);
+      return thread;
+    });
+  }
+
+  // Count integrated demand, including requests whose scheduler task has not run yet.
+  private static long plannedCount(LoadCommand command, long elapsedNanos) {
+    BigInteger billion = BigInteger.valueOf(1_000_000_000L);
+    BigInteger integrated = BigInteger.ZERO;
+    BigInteger total = BigInteger.ZERO;
+    long remaining = elapsedNanos;
+    for (var segment : command.load().schedule()) {
+      long duration = segment.duration().toNanos();
+      BigInteger rate = BigInteger.valueOf(segment.requestsPerSecond());
+      total = total.add(BigInteger.valueOf(duration).multiply(rate));
+      long observed = Math.min(remaining, duration);
+      integrated = integrated.add(BigInteger.valueOf(observed).multiply(rate));
+      remaining -= observed;
+    }
+    BigInteger totalRequests = total.add(billion.subtract(BigInteger.ONE)).divide(billion);
+    return integrated.divide(billion).add(BigInteger.ONE).min(totalRequests).longValueExact();
   }
 }
