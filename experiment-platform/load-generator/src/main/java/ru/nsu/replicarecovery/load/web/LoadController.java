@@ -20,6 +20,7 @@ import ru.nsu.replicarecovery.model.ControlSettingsSnapshot;
 import ru.nsu.replicarecovery.model.LoadMetricsSnapshot;
 import ru.nsu.replicarecovery.model.ObservationBarrier;
 import ru.nsu.replicarecovery.model.ObservationSnapshotV2;
+import ru.nsu.replicarecovery.model.SourceMarkerV2;
 
 @RestController
 @RequestMapping("/api/load")
@@ -34,7 +35,7 @@ public class LoadController {
   public ResponseEntity<LoadStatus> start(@RequestBody LoadStartRequest request) {
     request.validate();
     return ResponseEntity.accepted().body(service.start(new LoadCommand(request.load(), request.seed()),
-        new ControlSettingsSnapshot(request.slo(), request.recovery()), request.measurement()));
+        new ControlSettingsSnapshot(request.slo(), request.recovery()), request.measurement(), request.maxRunDuration()));
   }
 
   @PostMapping("/stop")
@@ -75,6 +76,26 @@ public class LoadController {
   }
 
   public record BarrierRequest(String loadSessionId, String sourceInstanceId, JsonNode actionGeneration) { }
+
+  @PostMapping("/v2/phases/activate")
+  public SourceMarkerV2 activatePhases(@RequestBody PhaseRequest request) {
+    return service.activatePhases(text(request.loadSessionId(), "loadSessionId"), text(request.activationId(), "activationId"));
+  }
+
+  @PostMapping("/v2/measurement/markers")
+  public SourceMarkerV2 measurementMarker(@RequestBody MarkerRequest request) {
+    SourceMarkerV2.Kind kind = SourceMarkerV2.Kind.valueOf(text(request.kind(), "kind"));
+    if (kind == SourceMarkerV2.Kind.PHASE_ACTIVATION) throw new IllegalArgumentException("use the explicit phase activation endpoint");
+    return service.captureMarker(text(request.loadSessionId(), "loadSessionId"), text(request.markerId(), "markerId"), kind);
+  }
+
+  private static String text(JsonNode value, String name) {
+    if (value == null || !value.isTextual() || value.textValue().isBlank()) throw new IllegalArgumentException(name + " must be text");
+    return value.textValue();
+  }
+
+  public record PhaseRequest(JsonNode loadSessionId, JsonNode activationId) { }
+  public record MarkerRequest(JsonNode loadSessionId, JsonNode markerId, JsonNode kind) { }
 
   @ExceptionHandler({LoadMetricsService.RunConflictException.class,
       ObservationAccumulator.BarrierConflictException.class})

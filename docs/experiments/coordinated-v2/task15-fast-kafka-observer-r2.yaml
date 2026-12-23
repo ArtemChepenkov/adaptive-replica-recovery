@@ -1,0 +1,28 @@
+schemaVersion: 1
+revision: FAST_KAFKA_OBSERVER_R2
+previousRevision: FAST_KAFKA_OBSERVER_R1
+declaredBeforeNextPhysicalAttempt: true
+purpose: TECHNICAL_ACCEPTANCE_NOT_FINAL_COMPARISON
+preservedFailure: acceptance-2026-12-20/current-closure-08-fast-observer/rate-up-down
+physicalFailure:
+  phase: initial_control_publication
+  observerFailure: AttributeError_on_nullable_initial_command
+  warmupSucceededOnSixActualBrokers: true
+  validPhysicalSamplesBeforeFailure: 0
+  helperClosed: true
+  cleanupAndPowerReleaseVerified: true
+fixes:
+  initialNullControlCommandOrLedger: expected_unavailable_frame_then_continue_polling
+  actionHistory: preserve_each_successful_HTTP_half_independently_of_Kafka_sample_validity
+  slowOrderedQuery: unknown_physical_sample_breaking_interval_continuity_not_clock_regression
+  actualClockRegression: remains_fatal_even_in_partial_frames
+  actionGenerationGaps: reject_unknown_missing_generations_instead_of_silently_omitting_them
+verification:
+  rawActionSetAndPhysicalProofRederived: true
+  liveSubprocessStartupNullToValidRegression: true
+  windowsPosixSkipsAreExecutedSeparatelyInWsl: true
+unchanged: [controllerPolicy, javaApplicationJars, KafkaRecoveryObserverJavaHelper, kafkaImageR2,
+  rateScenarioR3, workload, payloadMiB384, slo, horizon, calibrationAdmission,
+  targetPollPeriod250ms, acceptedSampleBound2s, threeBeforeAndThreeAfter, sameTaskGroup,
+  fifteenSecondWindows, actualDynamicBrokerRates, originalFailedEvidence]
+ccHttpTimeout: unavailable_frame_then_continue__AdminHelperProtocolTimeout_remains_fatal

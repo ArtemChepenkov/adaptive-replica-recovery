@@ -1,0 +1,46 @@
+# Short technical acceptance input. Effects must still be observed, never assumed.
+schemaVersion: 2
+name: coordinated-acceptance
+seed: 20260910
+timeout: 12m
+slo: {produceP99Ms: 2500, maxErrorRate: 0.03, maxViolationTime: 90s, maxViolationAreaMsSeconds: 180000}
+load:
+  mode: STEP
+  clientId: replica-recovery-v2
+  topic: final-recovery
+  targetPartitions: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  messageSizeBytes: 32768
+  schedule:
+    - {duration: 20s, requestsPerSecond: 100}
+    - {duration: 60s, requestsPerSecond: 1000}
+    - {duration: 100s, requestsPerSecond: 100}
+recovery:
+  riskOrderingEnabled: false
+  requiredCopies: 3
+  requiredDomains: 3
+  control:
+    mode: COORDINATED
+    throttle:
+      initialBytesPerSecond: 1048576
+      minBytesPerSecond: 1048576
+      maxBytesPerSecond: 4194304
+      fallbackBytesPerSecond: 1048576
+      additiveStepBytesPerSecond: 1048576
+      startupMultiplier: 2.0
+      decreaseFactor: 0.7
+      maxIncreaseStepBytesPerSecond: 2097152
+      maxDecreaseStepBytesPerSecond: 2097152
+    concurrency: {initial: 2, min: 1, max: 3, step: 1, period: 15s, probeWindow: 15s, minProgressSamples: 3, minGainRatio: 0.1, maxOfferedRpsChangeRatio: 0.2, saturationRatio: 0.9, saturationSamples: 2}
+    observation: {fastPeriod: 2s, epoch: 2s, sloWindow: 15s, minSuccessfulSamples: 100, minEpochSamples: 20, maxSnapshotAge: 6s, maxRetainedEpochs: 64, maxRetainedBarriers: 8}
+    reaction: {healthyRatio: 0.85, healthyEpochs: 4, shortEwma: 4s, longEwma: 20s, trendRatio: 1.25, trendEpochs: 2, earlyErrorCount: 3, minErrorEpochCompletions: 20, newlyOverdueCount: 3, settleTime: 4s, minIncreaseInterval: 4s, startupEnabled: true, earlySignalsEnabled: true}
+    progress: {minBytesPerSecond: 1048576, stalledFor: 20s}
+  execution:
+    operation: REBALANCE
+    goal: ReplicaDistributionGoal
+    excludedTopics: '^(?!final-recovery$).*'
+    concurrentMovements: 6
+    maxClusterMovements: 6
+    stockConcurrencyAdjusterEnabled: false
+measurement: {horizon: 180s, cohortDrainTimeout: 30s, phaseAnchor: RECOVERY_STARTED, noRecoveryControl: false}
+resources: {profile: normal}
+fault: {action: STOP_BROKER, target: broker-6, at: 15s}

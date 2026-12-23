@@ -1,0 +1,3 @@
+timestamp,produceP99Ms,errorRate,offeredRps,achievedRps,throttleBytesPerSecond,remainingBytes,progressBytesPerSecond,criticalPartitions,safeState,brokerCpuPercent,brokerNetworkOutBytesPerSecond,brokerDiskWriteBytesPerSecond,monitoringSnapshot
+2026-11-29T23:59:40Z,3000.0,0.0,100.0,100.0,1048576,,,1,false,,,,
+2026-11-29T23:59:30Z,2000.0,0.0,100.0,100.0,2097152,,,1,false,,,,

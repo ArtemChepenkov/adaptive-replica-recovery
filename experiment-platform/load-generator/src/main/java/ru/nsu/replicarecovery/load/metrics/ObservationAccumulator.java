@@ -55,6 +55,20 @@ public final class ObservationAccumulator {
   private long lastLateCompletion = -1;
   private long revision;
   private long publishedRevision = -1;
+  private Map<String, Double> producerDiagnostics = Map.of();
+
+  public synchronized void producerDiagnostics(Map<String, Double> value) {
+    var copy = Map.copyOf(value);
+    copy.forEach((key, number) -> {
+      if (key.isBlank() || !Double.isFinite(number) || number < 0) {
+        throw new IllegalArgumentException("producer diagnostics require named non-negative finite values");
+      }
+    });
+    if (!producerDiagnostics.equals(copy)) {
+      producerDiagnostics = copy;
+      revision++;
+    }
+  }
 
   public ObservationAccumulator(String sessionId, String sourceId, ControlSettingsSnapshot settings,
       PendingRequestTracker pending, Supplier<OpenLoopLoadEngine.Counters> counters,
@@ -213,7 +227,7 @@ public final class ObservationAccumulator {
         published == null ? 0 : published.snapshotSequence() + 1, utc, nowNanos, controlHash, settings,
         global.aggregate(), List.copyOf(epochs), rates,
         new ObservationSnapshotV2.Pending(waiting.count(), waiting.oldestAgeNanos()), barrier,
-        barrier == null ? null : cohort.aggregate(), List.copyOf(postBarrierEpochs), Map.of(), quality);
+        barrier == null ? null : cohort.aggregate(), List.copyOf(postBarrierEpochs), producerDiagnostics, quality);
     publishedRevision = revision;
     return published;
   }

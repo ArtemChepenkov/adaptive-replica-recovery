@@ -1,0 +1,54 @@
+schemaVersion: 1
+revision: FAST_KAFKA_OBSERVER_R1
+declaredBeforeNextPhysicalAttempt: true
+purpose: TECHNICAL_ACCEPTANCE_NOT_FINAL_COMPARISON
+preservedFailure: acceptance-2026-12-20/current-closure-07-kafka402r2/rate-up-down
+problem:
+  shortestConfirmedRateGenerationSeconds: 3.944
+  priorProgressPeriodSeconds: 2
+  priorReadback: new_Kafka_CLI_JVM_per_generation
+  repeatedCachedStatusIsNotFreshProgress: true
+implementation:
+  scope: rate-up-down_only
+  persistentClient: separate_read_only_Java_AdminClient
+  clockOwner: Python_observer_using_same_Linux_monotonic_clock_and_origin_as_collector
+  targetPeriodMilliseconds: 250
+  targetPeriodIsNotGuaranteedCadence: true
+  adminRequestDeadlineMilliseconds: 1000
+  helperResponseDeadlineMilliseconds: 2000
+  maximumAcceptedWholeSampleMilliseconds: 2000
+  warmup: actual_complete_config_read_from_all_six_live_brokers_before_recovery
+  reads: [describeConfigs, describeLogDirs]
+  writesToKafka: false
+causalProof:
+  bracket: CC_status_before__fresh_Kafka_query__CC_status_after
+  require: [sameExecution, sameConfirmedGeneration, sameAppliedLimits, exactParticipatingBrokerIds,
+    dynamicLeaderAndFollowerRateSources, managerAndConfirmedAdmissionC, sameExactActiveTaskTopology]
+  lowerConfirmationBound: last_prior_generation_status_request_start
+  upperConfirmationBound: first_current_generation_status_response_end
+  convertJavaNanoTimeToPythonTime: false
+  labelExternalTimesAsCcTimes: false
+physicalMeasurement:
+  quantity: sum_of_positive_source_size_minus_target_size_for_each_active_replica_target
+  label: ACTIVE_REPLICA_BACKLOG_CHANGE
+  sourceReplicaMustExist: true
+  missingTargetIsZeroOnlyAfterCompleteHealthyLogDirectoryRead: true
+  progress: difference_of_fresh_backlog_reads_over_query_midpoint_interval
+  sameTaskSetRequiredOnBothSides: true
+  beforeSamples: 3
+  afterSamples: 3
+  windowOnEitherSideSeconds: 15
+  requireDifferentFiniteBeforeAfterMedian: true
+  cachedDuplicateOrCrossGenerationIntervalAccepted: false
+  soleCausalAttributionToRateClaimed: false
+  queuedPlanBacklogIsNotTheSameQuantity: true
+verification:
+  rederiveEffectAndReadbackFromHashedOriginalSamples: true
+  oldCcClockProofPathPreserved: true
+  everyConfirmedRateChangeStillNeedsReadbackAndEffect: true
+  dropShortGenerationsOrFailedAttempts: false
+  boundedOutput: [8000_samples, 32_MiB]
+  stop: stopfile_then_EOF_close_and_reap_before_lab_cleanup
+  fallbackOnHungObserver: fail_case_and_terminate_only_its_owned_process_group
+unchanged: [controllerPolicy, javaApplicationJars, kafkaImageR2, rateScenarioR3, workload,
+  payloadMiB384, slo, horizon, networkCalibrationAdmission, originalFailedEvidence]

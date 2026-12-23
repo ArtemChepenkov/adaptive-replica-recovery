@@ -1,0 +1,7 @@
+{
+  "scope": "pilot",
+  "scenario": "hand-checkable-example",
+  "repetition": 1,
+  "order": 1,
+  "synthetic": true
+}

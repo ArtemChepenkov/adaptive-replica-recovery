@@ -19,9 +19,14 @@
     <section class="panel">
       <div class="section-heading"><h2>Параметры опыта</h2><span class="step-label">YAML → REST API</span></div>
       <form id="experiment-form">
+        <div class="field-pair">
+          <div><label for="schema-version">Формат сценария</label><select id="schema-version"><option value="">Все</option><option value="1">Схема 1</option><option value="2">Схема 2</option></select></div>
+          <div><label for="control-mode">Метод в профиле</label><select id="control-mode"><option value="">Все</option><option>COORDINATED</option><option>COORDINATED_RATE_ONLY</option><option>FIXED</option><option>STOCK</option><option>LEGACY_AIMD</option><option value="NO_RECOVERY_CONTROL">Без перемещений</option></select></div>
+        </div>
         <label for="scenario">Сценарий YAML</label>
         <select id="scenario" name="scenario" required disabled><option value="">Загрузка сценариев…</option></select>
         <p id="scenario-description" class="field-hint">Сценарии из каталога Runner.</p>
+        <p id="v2-config" class="notice" hidden></p>
         <div class="field-pair">
           <div><label for="produce-p99">Предел p99, мс</label><input id="produce-p99" name="produceP99Ms" type="number" min="0" step="any" required></div>
           <div><label for="error-rate">Максимальная доля ошибок</label><input id="error-rate" name="maxErrorRate" type="number" min="0" max="1" step="any" required><p class="field-hint">0,01 = 1 % запросов</p></div>
@@ -33,9 +38,12 @@
       </form>
     </section>
     <section class="panel scenario-panel">
-      <div class="section-heading"><h2>Исходный сценарий</h2><span class="step-label">Только чтение</span></div>
+      <div class="section-heading"><h2>Полный сценарий</h2><span class="step-label">YAML / JSON</span></div>
       <p class="field-hint">В запрос попадёт полный сценарий с тремя изменениями из формы: p99, доля ошибок и seed.</p>
       <pre id="scenario-yaml" class="code-preview">Сценарий ещё не выбран.</pre>
+      <details><summary>Изменить полную конфигурацию</summary><label for="scenario-document">Сценарий, включая R, C, SLO и горизонт H</label><textarea id="scenario-document" rows="16" style="width:100%;font-family:monospace"></textarea><button id="apply-document" type="button" class="secondary">Применить текст</button></details>
+      <button id="export-document" type="button" class="secondary" disabled>Скачать JSON для CLI</button>
+      <p class="field-hint">Фильтры выбирают готовые профили. Новые значения по умолчанию в браузере не добавляются. Тот же JSON можно передать run-experiment.sh; окончательную проверку выполняет Runner.</p>
     </section>
   </div>
   <section class="panel history-panel">

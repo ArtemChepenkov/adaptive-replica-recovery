@@ -1,0 +1,17 @@
+schemaVersion: 1
+revision: KAFKA_4_0_2_ENV_R2
+declaredBeforeNextPhysicalAttempt: true
+purpose: TECHNICAL_ACCEPTANCE_NOT_FINAL_COMPARISON
+previousRevision: KAFKA_4_0_2_ENV_R1
+preservedAttempt: acceptance-2026-12-20/current-closure-05-kafka402
+startupFailure: CruiseControlMetricsReporter_ClassNotFoundException
+cause: R1_copied_JMX_exporter_but_omitted_baked_metrics_reporter_jar
+reporterDonorImageId: sha256:6fbb3a9d40cac9634e739b57efb5b7a50c66a89bc49781def2a566096a3711ab
+baseCandidateImageId: sha256:1d4b945a44be5630661a2486f8778d476a7a0613d97c2a1baa4c3d0e7a405105
+reporterJarSha256: efde4e6e173c4cebb7034ab94b4e25141527a6f10f36de6eceef055b146ea90d
+newKafkaImage: replica-recovery-kafka:4.0.2-task15-r2
+unchanged: [kafkaVersion, controllerPolicy, javaJars, scenarioInputs, dataset, slo, horizon, completePayloadReadGuard, checker]
+requiredPreflight: [reporterLoadAndConstruct, exactReporterJarHash]
+requiredPhysicalChecks: [selectedImageForAllSixBrokers, payloadReadAllRecords, uiRoute, legacyFixedAndAimd]
+defaultProjectImageUnchanged: replica-recovery-kafka:4.0.0
+newImageId: sha256:8555779515309ae55919760cd552f3f1b4d0752e418f282ac82b309b11ad5f3c

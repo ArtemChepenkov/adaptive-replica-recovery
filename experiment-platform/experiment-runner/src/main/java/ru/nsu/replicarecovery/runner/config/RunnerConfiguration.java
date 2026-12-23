@@ -21,6 +21,9 @@ import ru.nsu.replicarecovery.runner.metrics.MonitoringCollector;
 
 @Configuration(proxyBeanMethods = false)
 public class RunnerConfiguration {
+  @Bean ru.nsu.replicarecovery.runner.metrics.ControlResourceService controlResourceService() {
+    return new ru.nsu.replicarecovery.runner.metrics.ControlResourceService();
+  }
   @Bean ExperimentSpecLoader experimentSpecLoader() { return new ExperimentSpecLoader(); }
   @Bean Clock runnerClock() { return Clock.systemUTC(); }
   @Bean ScenarioCatalog scenarioCatalog(@Value("${runner.scenarios-directory:../infrastructure/scenarios}") String path) {
@@ -54,12 +57,16 @@ public class RunnerConfiguration {
     }
     @Bean @ConditionalOnMissingBean(CruiseControlClient.class)
     CruiseControlClient cruiseControlClient(@Value("${runner.cruise-url:http://localhost:9090}") String url,
-        @Value("${runner.kafka-bootstrap-servers:}") String kafkaBootstrapServers) {
-      return new HttpCruiseControlClient(url, kafkaBootstrapServers);
+        @Value("${runner.kafka-bootstrap-servers:}") String kafkaBootstrapServers,
+        LoadGeneratorClient load, ru.nsu.replicarecovery.runner.metrics.ControlResourceService resources) {
+      return new HttpCruiseControlClient(url, kafkaBootstrapServers, load, resources::bindSession);
     }
     @Bean @ConditionalOnMissingBean(PrometheusClient.class)
-    PrometheusClient prometheusClient(Environment environment, Clock clock) {
-      return monitoringClient(environment, clock);
+    PrometheusClient prometheusClient(Environment environment, Clock clock,
+        ru.nsu.replicarecovery.runner.metrics.ControlResourceService resources) {
+      var monitor = monitoringClient(environment, clock);
+      if (monitor instanceof MonitoringCollector collector) collector.publishTo(resources::publish);
+      return monitor;
     }
   }
 }

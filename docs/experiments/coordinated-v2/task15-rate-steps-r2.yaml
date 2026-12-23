@@ -1,0 +1,60 @@
+schemaVersion: 1
+revision: task15-rate-steps-r2
+declaredOn: '2026-12-02'
+purpose: Bounded technical verification of individual rate changes, not a comparative performance experiment.
+case: rate-up-down
+firstAttemptOutput: results/coordinated-v2/acceptance-2026-12-02/rate-03
+previousAttempts:
+  - output: results/coordinated-v2/acceptance-2026-12-02/rate-01
+    retainedOutcome: FAILED
+    reason: V2 was disabled in the runtime configuration.
+  - output: results/coordinated-v2/acceptance-2026-12-02/rate-02
+    retainedOutcome: FAILED
+    reasons:
+      - Collector did not recognise the actual V2 acceptance event.
+      - Coordinator failed to confirm restoration of original controls.
+      - Fast intermediate backoff steps cannot all supply three before and after samples.
+input:
+  baseProfile: infrastructure/scenarios/coordinated-v2/acceptance.yaml
+  payloadMiB: 384
+  concurrency: {initial: 2, min: 2, max: 2}
+  rateBytesPerSecond:
+    initial: 1048576
+    min: 1048576
+    fallback: 1048576
+    max: 1497965
+  maxRateRule: floor(minRate / decreaseFactor)
+  rationale: A protective decrease reaches the lower bound in one command; both plateaus can be observed independently.
+  unchanged:
+    decreaseFactor: 0.7
+    fastPeriodSeconds: 2
+    sloWindowSeconds: 15
+    healthyEpochs: 4
+    healthyRatio: 0.85
+    produceP99Ms: 2500
+    maxErrorRate: 0.03
+    loadSchedule:
+      - {seconds: 20, requestsPerSecond: 100}
+      - {seconds: 60, requestsPerSecond: 1000}
+      - {seconds: 100, requestsPerSecond: 100}
+    horizonSeconds: 180
+observation:
+  kafkaConfigReadback: Separate config-observer container, one Kafka CLI request, broker-specific sections.
+  observerResources: {cpus: 1.0, memoryMiB: 256}
+  actualTaskGroupMustMatch: true
+  distinctMeasuredSamplesBefore: 3
+  distinctMeasuredSamplesAfter: 3
+  eachSideMaxSeconds: 15
+  postIntervalMustEntirelyFollowConfirmation: true
+criteria:
+  requireBothConfirmedRateDirections: true
+  requireIndependentReadbackForEveryConfirmedRateChange: true
+  requireMeasuredEffectForEveryConfirmedRateChange: true
+  requireTwoVerifiedLabResetsAndOriginalConfigs: true
+  requireMatchingStoppedCoordinatorAfterResets: true
+  incompleteEvidence: FAIL_OR_UNIDENTIFIABLE_NEVER_PASS
+scope:
+  - Original broad rate range remains in the other cases and component tests.
+  - The algorithm, SLO thresholds and effect criteria are unchanged.
+  - A technical PASS does not establish a performance improvement or causal throughput gain.
+  - Preserve every attempt and freeze source/input identities in the runtime passport before starting.

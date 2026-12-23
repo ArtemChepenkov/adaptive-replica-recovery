@@ -2,19 +2,32 @@
 # Source from the acceptance driver, which owns the EXIT trap.
 
 start_acceptance_runtime() {
-  local root runtime java runner_jar load_jar cc_jar jar_dir broker_base broker port service attempt
+  local root runtime java runner_jar load_jar cc_jar jar_dir broker_base load_port broker port service attempt kafka_image
   local cc_address load_address prometheus_address
   [[ $(uname -s) == Linux ]] || { echo 'Run acceptance inside Linux or WSL.' >&2; return 2; }
   root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
   runtime=$(realpath -m -- "${1:?Expected a new acceptance runtime directory}")
+  [[ ${ACCEPTANCE_SCHEMA_VERSION:-1} == 1 || ${ACCEPTANCE_SCHEMA_VERSION:-1} == 2 ]] || {
+    echo 'ACCEPTANCE_SCHEMA_VERSION must be 1 or 2.' >&2; return 2;
+  }
   [[ "$runtime" == "$root"/results/* && ! -e "$runtime" ]] || {
     echo 'Choose a fresh acceptance runtime directory under results/.' >&2
     return 2
   }
   java=${TASK14_JAVA:-java}
+  kafka_image=${TASK14_KAFKA_IMAGE:-replica-recovery-kafka:4.0.0}
+  [[ "$kafka_image" =~ ^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$ ]] || {
+    echo 'TASK14_KAFKA_IMAGE must be a Docker image reference.' >&2; return 2;
+  }
   broker_base=${TASK14_BROKER_PORT_BASE:-49092}
+  load_port=${TASK14_LOAD_PORT:-49098}
   [[ "$broker_base" =~ ^[1-9][0-9]{0,4}$ ]] && (( broker_base >= 1024 && broker_base <= 65530 )) || {
     echo 'TASK14_BROKER_PORT_BASE must leave six valid loopback ports.' >&2
+    return 2
+  }
+  [[ "$load_port" =~ ^[1-9][0-9]{0,4}$ ]] && (( load_port >= 1024 && load_port <= 65535 \
+      && (load_port < broker_base || load_port > broker_base + 5) )) || {
+    echo 'TASK14_LOAD_PORT must be a valid loopback port outside the six broker ports.' >&2
     return 2
   }
   for service in docker curl git jq python3 "$java"; do command -v "$service" >/dev/null || return 2; done
@@ -38,6 +51,21 @@ start_acceptance_runtime() {
   docker compose version > "$runtime/compose-version.txt"
   docker info --format '{{.ServerVersion}}' > "$runtime/docker-version.txt"
   git -C "$root/cruise-control" rev-parse HEAD > "$runtime/cruise-control-revision.txt"
+  if [[ ${ACCEPTANCE_SCHEMA_VERSION:-1} == 2 ]]; then
+    export LOAD_OUTPUT_DIRECTORY="$runtime/load-output"
+    for service in root cruise-control; do
+      local source_root=$root
+      [[ "$service" == root ]] || source_root="$root/cruise-control"
+      git -C "$source_root" rev-parse HEAD > "$runtime/$service-revision.txt" || return 1
+      git -C "$source_root" status --porcelain --untracked-files=normal > "$runtime/$service-dirty.txt" || return 1
+      git -C "$source_root" diff --binary HEAD > "$runtime/$service-dirty.patch" || return 1
+      sha256sum "$runtime/$service-dirty.patch" > "$runtime/$service-dirty.sha256"
+    done
+    python3 "$root/infrastructure/tests/source-fingerprint.py" > "$runtime/source-fingerprint.json" || return 1
+    export REPLICA_RUNNER_REVISION=$(cat "$runtime/root-revision.txt")
+    export REPLICA_LOADGENERATOR_REVISION=$REPLICA_RUNNER_REVISION
+    export REPLICA_CRUISECONTROL_REVISION=$(cat "$runtime/cruise-control-revision.txt")
+  fi
 
   runner_jar=${TASK14_RUNNER_JAR:-}
   load_jar=${TASK14_LOAD_JAR:-}
@@ -93,6 +121,16 @@ recovery.control.enabled=true
 recovery.control.slo.url=http://slo-proxy:8082/api/load/metrics/current
 recovery.control.safe.fallback.throttle.bytes.per.second=1048576
 CONFIG
+  if [[ ${ACCEPTANCE_SCHEMA_VERSION:-1} == 2 ]]; then
+    cat >> "$runtime/cruisecontrol.properties" <<'CONFIG'
+# MetadataClient also uses this value as its synchronous refresh deadline.
+# A 1s startup deadline can retain the stopped broker and make log-dir sanity checks time out.
+metadata.max.age.ms=5000
+recovery.control.v2.enabled=true
+recovery.control.observation.url=http://slo-proxy:8082/api/load/v2/metrics/current
+recovery.control.barrier.url=http://slo-proxy:8082/api/load/v2/barriers
+CONFIG
+  fi
 
   # Only Cruise Control's path goes through this proxy. Runner and the load
   # generator keep exchanging real measurements during the injected outage.
@@ -100,22 +138,50 @@ CONFIG
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
+import time
 
-PATH = '/api/load/metrics/current'
+PATHS = ('/api/load/metrics/current', '/api/load/v2/metrics/current', '/api/load/v2/barriers')
 
 class Proxy(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path != PATH:
+        self.forward('GET')
+
+    def do_POST(self):
+        self.forward('POST')
+
+    def forward(self, method):
+        if self.path not in PATHS or (method == 'POST') != (self.path == PATHS[2]):
             self.send_error(404)
             return
         if Path('/slo/unavailable').exists():
             self.send_error(503, 'SLO link interrupted by acceptance')
             return
         try:
-            with urlopen('http://load-generator:8081' + PATH, timeout=2) as upstream:
-                body = upstream.read()
-        except (URLError, TimeoutError):
+            delay = Path('/slo/delay-seconds')
+            if delay.exists():
+                time.sleep(min(20, max(0, float(delay.read_text()))))
+            cache_enabled = method == 'GET' and self.path == PATHS[1] and Path('/slo/cached').exists()
+            cache = Path('/slo/cached-body.json')
+            if cache_enabled and cache.exists():
+                body = cache.read_bytes()
+            else:
+                length = int(self.headers.get('Content-Length', '0'))
+                if length < 0 or length > 2 * 1024 * 1024:
+                    self.send_error(413)
+                    return
+                request = Request('http://load-generator:8081' + self.path,
+                    data=self.rfile.read(length) if method == 'POST' else None, method=method,
+                    headers={'Content-Type': 'application/json'})
+                with urlopen(request, timeout=5) as upstream:
+                    body = upstream.read(2 * 1024 * 1024 + 1)
+                if len(body) > 2 * 1024 * 1024:
+                    raise ValueError('oversized source response')
+                if cache_enabled:
+                    cache.write_bytes(body)
+                elif cache.exists() and self.path == PATHS[1]:
+                    cache.unlink()
+        except (URLError, TimeoutError, ValueError, OSError):
             self.send_error(503, 'Load generator unavailable')
             return
         self.send_response(200)
@@ -133,6 +199,7 @@ PYTHON
       port=$((broker_base + broker - 1))
       cat <<YAML
   broker-$broker:
+    image: $kafka_image
     logging:
       driver: json-file
       options: {max-size: "20m", max-file: "2"}
@@ -162,7 +229,8 @@ YAML
     entrypoint: ["java", "-Xms64m", "-Xmx256m", "-XX:ActiveProcessorCount=2", "-jar", "/app.jar"]
     mem_limit: 768m
     cpus: 1.0
-    ports: ["127.0.0.1::8081"]
+    # Pin the host port: Docker may reallocate an automatic port on restart.
+    ports: ["127.0.0.1:$load_port:8081"]
     environment:
       SERVER_ADDRESS: 0.0.0.0
       KAFKA_BOOTSTRAP_SERVERS: broker-1:9092,broker-2:9092,broker-3:9092
@@ -173,12 +241,24 @@ YAML
       - "$runtime/load-output:/load-output"
     networks: [backbone]
   slo-proxy:
-    image: replica-recovery-kafka:4.0.0
+    image: $kafka_image
     entrypoint: ["python3", "-u", "/slo/proxy.py"]
     mem_limit: 64m
     volumes:
-      - "$runtime/slo:/slo:ro"
+      - "$runtime/slo:/slo"
     networks: [backbone]
+YAML
+    if [[ ${ACCEPTANCE_SCHEMA_VERSION:-1} == 2 ]]; then
+      cat <<YAML
+  config-observer:
+    image: $kafka_image
+    entrypoint: ["bash", "-lc", "exec sleep infinity"]
+    mem_limit: 256m
+    cpus: 1.0
+    networks: [backbone]
+YAML
+    fi
+    cat <<YAML
 networks:
   zone-a: {name: "$COMPOSE_PROJECT_NAME-zone-a"}
   zone-b: {name: "$COMPOSE_PROJECT_NAME-zone-b"}
@@ -189,13 +269,50 @@ YAML
   compose=(docker compose --profile final -p "$COMPOSE_PROJECT_NAME"
     -f "$root/infrastructure/docker-compose.yml" -f "$ACCEPTANCE_COMPOSE_OVERRIDE")
   "${compose[@]}" config --quiet || return 1
-  if ! docker image inspect replica-recovery-kafka:4.0.0 >/dev/null 2>&1; then
+  "${compose[@]}" config --format json | jq '[.services | to_entries[] | {service:.key,image:.value.image}]' \
+    > "$runtime/service-images.json" || return 1
+  jq -e --arg image "$kafka_image" \
+    '[.[] | select(.service | test("^broker-[1-6]$"))] | length == 6 and all(.[]; .image == $image)' \
+    "$runtime/service-images.json" >/dev/null || return 1
+  if ! docker image inspect "$kafka_image" >/dev/null 2>&1; then
+    [[ "$kafka_image" == replica-recovery-kafka:4.0.0 ]] || {
+      echo 'Build the explicitly selected TASK14_KAFKA_IMAGE before starting the lab.' >&2; return 2;
+    }
     "${compose[@]}" build broker-1 >> "$runtime/compose-build.log" 2>&1 || return 1
   fi
+  docker image inspect --format '{"requested":"'"$kafka_image"'","imageId":{{json .Id}},"repoDigests":{{json .RepoDigests}}}' \
+    "$kafka_image" > "$runtime/selected-kafka-image.json" || return 1
   if [[ -z "$cc_jar" ]] || ! docker image inspect replica-recovery-cruise-control:baseline >/dev/null 2>&1; then
     "${compose[@]}" build cruise-control >> "$runtime/compose-build.log" 2>&1 || return 1
   fi
+  if [[ ${ACCEPTANCE_SCHEMA_VERSION:-1} == 2 ]]; then
+    python3 "$root/infrastructure/tests/source-fingerprint.py" > "$runtime/source-fingerprint-after-build.json" || return 1
+    cmp -s "$runtime/source-fingerprint.json" "$runtime/source-fingerprint-after-build.json" || {
+      echo 'Selected sources changed during runtime preparation; JAR/source identity is not stable.' >&2
+      return 1
+    }
+  fi
   "${compose[@]}" up -d --no-build --wait --wait-timeout 300 broker-{1..6} || return 1
+  if [[ ${ACCEPTANCE_SCHEMA_VERSION:-1} == 2 ]]; then
+    # Fixture read-back uses a consumer group. Keep its internal replicas away
+    # from broker 6 so its failure cannot create unrelated recovery tasks.
+    local offsets_assignment='1:2:3' offsets_partition
+    for offsets_partition in {2..50}; do offsets_assignment+=',1:2:3'; done
+    "${compose[@]}" exec -T -e KAFKA_HEAP_OPTS=-Xmx128m broker-1 /opt/kafka/bin/kafka-topics.sh \
+      --bootstrap-server broker-1:9092 --create --if-not-exists --topic __consumer_offsets \
+      --replica-assignment "$offsets_assignment" --config cleanup.policy=compact --config min.insync.replicas=2 \
+      >> "$runtime/bootstrap-topics.log" 2>&1 || return 1
+    "${compose[@]}" exec -T -e KAFKA_HEAP_OPTS=-Xmx128m broker-1 /opt/kafka/bin/kafka-topics.sh \
+      --bootstrap-server broker-1:9092 --describe --topic __consumer_offsets \
+      > "$runtime/offsets-topic-placement.txt" 2>&1 || return 1
+    python3 - "$runtime/offsets-topic-placement.txt" <<'PYTHON' || return 1
+from pathlib import Path
+import re, sys
+rows = re.findall(r'\bPartition:\s*(\d+).*?\bReplicas:\s*([0-9,]+)', Path(sys.argv[1]).read_text())
+if len(rows) != 50 or {int(partition) for partition, _ in rows} != set(range(50)) or any(replicas != '1,2,3' for _, replicas in rows):
+    raise SystemExit('Consumer offsets placement must be 50 partitions on brokers 1/2/3')
+PYTHON
+  fi
   for service in __CruiseControlMetrics __KafkaCruiseControlPartitionMetricSamples __KafkaCruiseControlModelTrainingSamples; do
     "${compose[@]}" exec -T -e KAFKA_HEAP_OPTS=-Xmx128m broker-1 /opt/kafka/bin/kafka-topics.sh \
       --bootstrap-server broker-1:9092 --create --if-not-exists --topic "$service" \
@@ -207,8 +324,10 @@ YAML
     --config min.insync.replicas=2 --config retention.bytes=8388608 --config segment.bytes=2097152 \
     >> "$runtime/bootstrap-topics.log" 2>&1 || return 1
 
-  "${compose[@]}" up -d --no-build --wait --wait-timeout 300 cruise-control prometheus load-generator slo-proxy || return 1
-  docker image inspect --format '{{.Id}} {{json .RepoTags}}' replica-recovery-kafka:4.0.0 \
+  local runtime_services=(cruise-control prometheus load-generator slo-proxy)
+  [[ ${ACCEPTANCE_SCHEMA_VERSION:-1} != 2 ]] || runtime_services+=(config-observer)
+  "${compose[@]}" up -d --no-build --wait --wait-timeout 300 "${runtime_services[@]}" || return 1
+  docker image inspect --format '{{.Id}} {{json .RepoTags}}' "$kafka_image" \
     replica-recovery-cruise-control:baseline eclipse-temurin:17-jre-jammy prom/prometheus:v3.5.1 \
     > "$runtime/images.txt" || return 1
   cc_address=$("${compose[@]}" port cruise-control 9090) || return 1
@@ -261,6 +380,16 @@ acceptance_slo_unavailable() {
 
 acceptance_slo_available() {
   rm -f -- "${ACCEPTANCE_RUNTIME_DIR:?Runtime has not started}/slo/unavailable"
+}
+
+acceptance_slo_cached() {
+  : > "${ACCEPTANCE_RUNTIME_DIR:?Runtime has not started}/slo/cached"
+}
+
+acceptance_slo_fresh() {
+  rm -f -- "${ACCEPTANCE_RUNTIME_DIR:?Runtime has not started}/slo/cached" \
+    "$ACCEPTANCE_RUNTIME_DIR/slo/cached-body.json" "$ACCEPTANCE_RUNTIME_DIR/slo/delay-seconds"
+  acceptance_slo_available
 }
 
 stop_acceptance_runtime() {

@@ -1,0 +1,32 @@
+{
+  "trace": {
+    "violation_seconds": 10,
+    "latency_area_ms_s": 5000,
+    "observed_seconds": 20,
+    "missing_seconds": 10
+  },
+  "requests": {
+    "completedInH": {
+      "completed": 2,
+      "successful": 2,
+      "errors": 0,
+      "errorRate": 0,
+      "successfulRps": 0.1,
+      "p99Ms": 1
+    },
+    "plannedInH": {
+      "planned": 5,
+      "submitted": 4,
+      "successful": 2,
+      "errors": 1,
+      "unknownAfterDrain": 2,
+      "notSubmitted": 1,
+      "problemOutcomeRate": 0.6
+    }
+  },
+  "sourceHorizonSeconds": 20,
+  "runnerPlannedHorizonSeconds": 30,
+  "runnerCoveredSeconds": 20,
+  "finalState": "FAILED",
+  "reason": "TIMEOUT"
+}

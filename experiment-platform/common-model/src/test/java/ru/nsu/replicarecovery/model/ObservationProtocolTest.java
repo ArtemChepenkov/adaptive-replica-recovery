@@ -24,6 +24,54 @@ class ObservationProtocolTest {
       .disable(SerializationFeature.WRITE_DURATIONS_AS_TIMESTAMPS);
 
   @Test
+  void apiTelemetryRoundTripsAndOldStatusKeepsUnknownRatherThanZero() throws Exception {
+    var limits = new ControlStatusV2.Limits(1_048_576, 2);
+    var counters = new ControlStatusV2.ConfigWrites(4L, 20L, 40L, 1L, 1L, 1L);
+    var status = new ControlStatusV2(2, "execution-api", ControlStatusV2.Phase.TRACKING,
+        ControlStatusV2.AdmissionState.WITHIN_LIMIT, limits, limits, 2, 4, null, null,
+        List.of(), List.of(), null, null, List.of(), counters);
+    assertThat(json.readValue(json.writeValueAsBytes(status), ControlStatusV2.class).configWrites()).isEqualTo(counters);
+    var document = (com.fasterxml.jackson.databind.node.ObjectNode) json.valueToTree(status);
+    document.remove("configWrites");
+    assertThat(json.treeToValue(document, ControlStatusV2.class).configWrites()).isNull();
+    assertThat(new ControlStatusV2(2, "old", ControlStatusV2.Phase.TRACKING,
+        ControlStatusV2.AdmissionState.WITHIN_LIMIT, limits, limits, 2, 4, null, null,
+        List.of(), List.of(), null, null, List.of()).configWrites()).isNull();
+  }
+
+  @Test
+  void apiTelemetryRejectsImpossibleCounters() {
+    assertThatThrownBy(() -> new ControlStatusV2.ConfigWrites(-1L, 0L, 0L, 0L, 0L, 0L))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new ControlStatusV2.ConfigWrites(1L, 0L, 1L, 0L, 0L, 0L))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new ControlStatusV2.ConfigWrites(1L, 1L, 1L, 1L, 1L, 0L))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new ControlStatusV2.ConfigWrites(0L, 1L, 1L, 0L, 0L, 0L))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new ControlStatusV2.ConfigWrites(Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE,
+        Long.MAX_VALUE, Long.MAX_VALUE, 0L))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void incompleteApiTelemetryCannotMasqueradeAsMeasuredZero() throws Exception {
+    var limits = new ControlStatusV2.Limits(1_048_576, 2);
+    var status = new ControlStatusV2(2, "execution-api", ControlStatusV2.Phase.TRACKING,
+        ControlStatusV2.AdmissionState.WITHIN_LIMIT, limits, limits, 2, 4, null, null,
+        List.of(), List.of(), null, null, List.of());
+    var document = (com.fasterxml.jackson.databind.node.ObjectNode) json.valueToTree(status);
+    document.set("configWrites", json.createObjectNode());
+    assertThatThrownBy(() -> json.treeToValue(document, ControlStatusV2.class))
+        .hasRootCauseInstanceOf(IllegalArgumentException.class);
+    document.set("configWrites", json.valueToTree(new ControlStatusV2.ConfigWrites(0L, 0L, 0L, 0L, 0L, 0L)));
+    assertThat(json.treeToValue(document, ControlStatusV2.class).configWrites().invocationAttempts()).isZero();
+    ((com.fasterxml.jackson.databind.node.ObjectNode) document.get("configWrites")).remove("asyncFailedBatches");
+    assertThatThrownBy(() -> json.treeToValue(document, ControlStatusV2.class))
+        .hasRootCauseInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
   void roundTripsSharedFixtureWithoutChangingCountersOrBarrier() throws Exception {
     var snapshot = fixture();
     assertThat(snapshot.schemaVersion()).isEqualTo(2);
@@ -193,6 +241,66 @@ class ObservationProtocolTest {
     assertThat(restored.lastAction().actionGeneration()).isEqualTo(8);
     assertThat(restored.lastAction().barrier()).isNull();
     assertThat(restored.observationBarrier().actionGeneration()).isEqualTo(7);
+  }
+
+  @Test
+  void oldStatusJsonAndConstructorsDefaultAdditiveEffectsToEmpty() throws Exception {
+    var limits = new ControlStatusV2.Limits(1_048_576, 2);
+    var old = new ControlStatusV2(2, "execution-1", ControlStatusV2.Phase.TRACKING,
+        ControlStatusV2.AdmissionState.WITHIN_LIMIT, limits, limits, 2, 4,
+        null, null, List.of(), List.of());
+    var withBarrier = new ControlStatusV2(2, "execution-1", ControlStatusV2.Phase.TRACKING,
+        ControlStatusV2.AdmissionState.WITHIN_LIMIT, limits, limits, 2, 4,
+        null, null, List.of(), List.of(), null);
+    var document = (com.fasterxml.jackson.databind.node.ObjectNode) json.valueToTree(old);
+    document.remove("lastDecisionReason");
+    document.remove("effects");
+    var restored = json.treeToValue(document, ControlStatusV2.class);
+    assertThat(restored).isEqualTo(old).isEqualTo(withBarrier);
+    assertThat(restored.effects()).isEmpty();
+    assertThat(restored.lastDecisionReason()).isNull();
+    document.putNull("effects");
+    assertThat(json.treeToValue(document, ControlStatusV2.class).effects()).isEmpty();
+  }
+
+  @Test
+  void roundTripsNoneDecisionEffectWithoutInventingAnAction() throws Exception {
+    var limits = new ControlStatusV2.Limits(1_048_576, 2);
+    var effects = new ArrayList<>(List.of(new ControlStatusV2.Effect(1, ControlStatusV2.Coordinate.CONCURRENCY,
+        null, "USEFUL", 100, -12.0, "tasks-1")));
+    var status = new ControlStatusV2(2, "execution-1", ControlStatusV2.Phase.TRACKING,
+        ControlStatusV2.AdmissionState.WITHIN_LIMIT, limits, limits, 2, 4, null, null,
+        List.of(), List.of(), null, "PROBE_USEFUL", effects);
+    effects.clear();
+    var restored = json.readValue(json.writeValueAsBytes(status), ControlStatusV2.class);
+    assertThat(restored.effects()).hasSize(1);
+    assertThat(restored.effects().get(0).actionGeneration()).isNull();
+    assertThat(restored.effects().get(0).baselineMedian()).isEqualTo(-12.0);
+    assertThat(restored.lastAction()).isNull();
+    assertThat(restored.lastDecisionReason()).isEqualTo("PROBE_USEFUL");
+    assertThatThrownBy(() -> restored.effects().clear()).isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  @Test
+  void validatesBoundedOrderedEffectTailAndFiniteEvidence() {
+    var limits = new ControlStatusV2.Limits(1_048_576, 2);
+    var effects = new ArrayList<ControlStatusV2.Effect>();
+    for (int i = 0; i < 65; i++) {
+      effects.add(new ControlStatusV2.Effect(i, ControlStatusV2.Coordinate.NONE, null,
+          "UNKNOWN", i, null, null));
+    }
+    assertThat(new ControlStatusV2(2, "execution-1", ControlStatusV2.Phase.TRACKING,
+        ControlStatusV2.AdmissionState.WITHIN_LIMIT, limits, limits, 2, 4, null, null,
+        List.of(), List.of(), null, null, effects.subList(0, 64)).effects()).hasSize(64);
+    assertThatThrownBy(() -> new ControlStatusV2(2, "execution-1", ControlStatusV2.Phase.TRACKING,
+        ControlStatusV2.AdmissionState.WITHIN_LIMIT, limits, limits, 2, 4, null, null,
+        List.of(), List.of(), null, null, effects)).hasMessageContaining("64");
+    assertThatThrownBy(() -> new ControlStatusV2(2, "execution-1", ControlStatusV2.Phase.TRACKING,
+        ControlStatusV2.AdmissionState.WITHIN_LIMIT, limits, limits, 2, 4, null, null,
+        List.of(), List.of(), null, null, List.of(effects.get(1), effects.get(0))))
+        .hasMessageContaining("increasing");
+    assertThatThrownBy(() -> new ControlStatusV2.Effect(1, ControlStatusV2.Coordinate.RATE, 1L,
+        "OBSERVED", 100, Double.NaN, null)).hasMessageContaining("finite");
   }
 
   private ObservationSnapshotV2 fixture() throws Exception {

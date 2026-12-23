@@ -9,7 +9,7 @@
   <script defer src="/js/ui.js"></script>
   <script defer src="/js/active-experiment.js"></script>
 </head>
-<body th:attr="data-experiment-id=${experimentId},data-simulated=${simulated}">
+<body th:attr="data-experiment-id=${experimentId},data-simulated=${simulated},data-schema-version=${schemaVersion}">
 <header class="topbar"><a class="brand" href="/">REPLICA RECOVERY <span>EXPERIMENT RUNNER</span></a><a href="/" class="nav-link">Все запуски</a></header>
 <main>
   <div class="page-heading"><div><p class="eyebrow">Наблюдение за опытом</p><h1 id="experiment-name">Эксперимент</h1><p class="mono muted" id="experiment-id" th:text="${experimentId}"></p></div><div class="button-row"><a id="results-link" class="button secondary" th:href="@{/experiments/{id}/results(id=${experimentId})}" hidden>Результаты</a><button id="stop-button" class="danger" type="button">Остановить</button></div></div>
@@ -22,12 +22,25 @@
     <section class="stat"><span>Скорость восстановления</span><strong id="current-throttle">нет данных</strong><small>Лимит репликации, МиБ/с</small></section>
     <section class="stat"><span>Осталось восстановить</span><strong id="current-remaining">нет данных</strong><small id="current-progress">Скорость сокращения отставания: нет данных</small></section>
   </div>
+  <section id="v2-control" class="panel" hidden>
+    <div class="section-heading"><h2>Управление восстановлением</h2><span id="method-name" class="step-label"></span></div>
+    <div class="summary-grid">
+      <section class="stat"><span>Лимит R: запрошен / подтверждён</span><strong id="v2-rate">нет данных</strong><small>МиБ/с на участвующий брокер</small></section>
+      <section class="stat"><span>Допуск C: запрошен / подтверждён</span><strong id="v2-concurrency">нет данных</strong><small id="v2-active">Активных перемещений: нет данных</small></section>
+      <section class="stat"><span>Фаза / допуск новых задач</span><strong id="v2-phase">нет данных</strong><small id="v2-admission">нет данных</small></section>
+      <section class="stat"><span>Подтверждение и эффект</span><strong id="v2-action">нет данных</strong><small id="v2-probe">Результат пробы: нет данных</small></section>
+    </div>
+    <p id="v2-age" class="field-hint"></p><p id="v2-horizon" class="field-hint"></p>
+    <p id="v2-timing" class="field-hint"></p><p id="v2-lifecycle" class="field-hint"></p>
+    <p id="chart-clock" class="field-hint">Время графиков — секунды от подтверждения отказа. Показаны до 512 последних выборок; полный журнал сохранён в результате.</p>
+  </section>
   <div class="charts-grid">
     <section class="panel chart-panel"><div class="section-heading"><h2>Задержка записи p99</h2><span class="step-label">мс</span></div><div class="chart-wrap"><canvas id="latency-chart" aria-label="График p99 и пользовательского SLO" role="img"></canvas></div></section>
     <section class="panel chart-panel"><div class="section-heading"><h2>Лимит репликации</h2><span class="step-label">МиБ/с</span></div><div class="chart-wrap"><canvas id="throttle-chart" aria-label="График лимита репликации" role="img"></canvas></div></section>
     <section class="panel chart-panel"><div class="section-heading"><h2>Оставшиеся данные</h2><span class="step-label">МиБ</span></div><div class="chart-wrap"><canvas id="remaining-chart" aria-label="График оставшихся данных" role="img"></canvas></div></section>
     <section class="panel chart-panel"><div class="section-heading"><h2>Ошибки записи</h2><span class="step-label">% запросов</span></div><div class="chart-wrap"><canvas id="error-chart" aria-label="График доли ошибок и ограничения SLO" role="img"></canvas></div></section>
   </div>
+  <section id="v2-concurrency-panel" class="panel chart-panel" hidden><h2>Допуск и активные перемещения</h2><div class="chart-wrap"><canvas id="concurrency-chart" aria-label="Запрошенный и подтверждённый допуск C, активные задачи A" role="img"></canvas></div></section>
   <div class="details-grid">
     <section class="panel"><h2>Последнее решение</h2><p id="last-decision" class="decision">Решений пока нет.</p><p class="field-hint">Решения контроллера и опрос интерфейса имеют разные интервалы.</p></section>
     <section class="panel"><h2>Предупреждения</h2><p id="warnings" class="warning-text">Предупреждений пока нет.</p><p id="run-reason" class="field-hint"></p></section>

@@ -14,6 +14,38 @@ import org.junit.jupiter.api.Test;
 
 class KafkaMessagePublisherTest {
   @Test
+  void recordsExplicitIdentityAndEffectiveProducerLimits() {
+    var settings = KafkaMessagePublisher.producerSettings("localhost:19092", "replica-recovery-v2");
+    assertThat(settings).containsEntry(ProducerConfig.CLIENT_ID_CONFIG, "replica-recovery-v2");
+    var passport = KafkaMessagePublisher.producerPassport(settings);
+    assertThat(passport).containsEntry("client.id", "replica-recovery-v2")
+        .containsEntry("acks", "-1").containsEntry("enable.idempotence", true)
+        .containsEntry("delivery.timeout.ms", 30_000)
+        .containsKeys("retries", "buffer.memory", "batch.size", "max.in.flight.requests.per.connection");
+    assertThat(passport).doesNotContainKey("bootstrap.servers");
+    assertThat(KafkaMessagePublisher.producerSettings("localhost:19092"))
+        .doesNotContainKey(ProducerConfig.CLIENT_ID_CONFIG);
+  }
+
+  @Test
+  void unavailableDiagnosticsAreAbsentRatherThanZero() {
+    var publisher = new KafkaMessagePublisher("recovery-data", producer());
+    assertThat(publisher.diagnostics()).isEmpty();
+    assertThat(publisher.settings()).isEmpty();
+    publisher.close(Duration.ZERO);
+  }
+
+  @Test
+  void routesLiveWritesOnlyToExplicitRecoveringPartitions() {
+    var producer = producer();
+    var publisher = new KafkaMessagePublisher("recovery-data", producer, List.of(1, 3));
+    for (long sequence = 0; sequence < 5; sequence++) publisher.send(1, sequence, new byte[] {1}, ignored -> { });
+    assertThat(producer.history()).extracting(record -> record.partition()).containsExactly(1, 3, 1, 3, 1);
+    assertThat(producer.history()).allSatisfy(record -> assertThat(record.topic()).isEqualTo("recovery-data"));
+    publisher.close(Duration.ZERO);
+  }
+
+  @Test
   void usesAcknowledgedIdempotentUncompressedSendsWithoutBlockingScheduler() {
     var settings = KafkaMessagePublisher.producerSettings("localhost:19092");
 

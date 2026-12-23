@@ -1,0 +1,30 @@
+schemaVersion: 1
+revision: task15-source-observer-r2
+declaredOn: '2026-12-05'
+kind: ACCEPTANCE_DRIVER_OBSERVATION_FIX_NOT_ALGORITHM_OR_INPUT_TUNING
+priorAttempt:
+  path: results/coordinated-v2/acceptance-2026-12-05/remaining-01/source-lost
+  outcome: FAIL
+  reason: STALE_FALLBACK_NOT_APPLIED
+  interpretation: Independent verified fallback read-back finished 75.339778 ms after source restoration; proof during outage was missing.
+changes:
+  - Keep outage start and minimum hold comparison on the same collector monotonic clock.
+  - Hold for at least 16 seconds after the recorded start; mark restoration before re-enabling the source path.
+  - Dispatch config read-backs once per confirmed generation and separately on entering/leaving METRICS_STALE.
+  - Ordinary EVALUATING_ACTION/OBSERVING phase changes do not queue redundant reads of unchanged controls.
+unchanged:
+  algorithmAndNativeJars: true
+  inputRevision: task15-source-integrity-r1
+  payloadMiB: 192
+  requestsPerSecond: 20
+  horizonSeconds: 180
+  sloAndRecoverySettings: true
+  checkerStrictBeforeRestorationCriterion: true
+verification:
+  pythonTestsPassed: 302
+  jumpedShellTimerCannotShortenMonotonicHold: true
+  readbackAfterRestoreStillRejected: true
+  originalEvidenceAndCheckNotRewritten: true
+interpretation:
+  - A fresh physical run is required; the previous FAIL is retained.
+  - No performance advantage is implied by fixing measurement scheduling.

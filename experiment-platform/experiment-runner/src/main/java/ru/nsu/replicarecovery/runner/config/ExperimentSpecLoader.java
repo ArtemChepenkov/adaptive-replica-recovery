@@ -125,6 +125,13 @@ public final class ExperimentSpecLoader {
       } else {
         applyCoordinatedDefaults(root);
       }
+      ObjectNode load = requiredObject(root, "load");
+      if (!load.has("clientId")) {
+        if (schema.intValue() == 2) load.put("clientId", "replica-recovery-v2");
+        else load.putNull("clientId");
+      }
+      if (!load.has("topic")) load.putNull("topic");
+      if (!load.has("targetPartitions")) load.putNull("targetPartitions");
       ExperimentSpec spec = mapper.treeToValue(root, ExperimentSpec.class);
       validator.validate(spec);
       return spec;

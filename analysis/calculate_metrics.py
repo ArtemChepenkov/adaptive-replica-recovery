@@ -9,6 +9,7 @@ that every resampled baseline mean has a defined ratio.
 
 import argparse
 import csv
+import json
 import math
 from collections import defaultdict
 from pathlib import Path
@@ -177,7 +178,20 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--bootstrap-samples", type=int, default=10_000)
     parser.add_argument("--bootstrap-seed", type=int, default=20260910)
+    parser.add_argument("--coordinated-v2", action="store_true", help="Flatten the separate V2 JSON dataset without V1 bootstrap comparisons")
     args = parser.parse_args()
+    if args.coordinated_v2:
+        try:
+            from .coordinated_metrics import metrics_table, V2_TABLE_FIELDS
+        except ImportError:
+            from coordinated_metrics import metrics_table, V2_TABLE_FIELDS
+        rows = metrics_table(json.loads(args.dataset.read_text(encoding="utf-8-sig")))
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with args.output.open("w", encoding="utf-8", newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=V2_TABLE_FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
+        return
 
     try:
         with args.dataset.open(encoding="utf-8-sig", newline="") as dataset:

@@ -13,7 +13,10 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from calculate_metrics import metric_value
+try:
+    from .calculate_metrics import metric_value
+except ImportError:
+    from calculate_metrics import metric_value
 
 
 METHODS = {
@@ -304,7 +307,11 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--summary", type=Path, help="Statistics CSV. Defaults to summary.csv beside the dataset.")
     parser.add_argument("--scope", choices=("acceptance", "pilot", "final"), help="Defaults to the most recent available study stage.")
+    parser.add_argument("--coordinated-v2", action="store_true", help="Plot a separate V2 JSON dataset on Runner elapsed time")
     args = parser.parse_args()
+    if args.coordinated_v2:
+        plot_coordinated(read_json(args.dataset), args.output)
+        return
 
     dataset = args.dataset.resolve()
     rows = read_csv(dataset)
@@ -330,6 +337,59 @@ def main():
         figure.savefig(args.output / f"{name}.svg", metadata={"Date": None})
         plt.close(figure)
     print(f"Wrote {len(plots)} figures (PNG and SVG) for scope {scope!r} to {args.output}")
+
+
+def plot_coordinated(document, output):
+    if document.get("schemaVersion") != 2:
+        raise ValueError("coordinated plots require a schema2 JSON dataset")
+    output.mkdir(parents=True, exist_ok=True)
+    for run in document["runs"]:
+        name = re.sub(r"[^A-Za-z0-9_-]", "_", run["experimentId"])
+        if not run.get("analysisAvailable", True):
+            figure = unavailable(f"{run['experimentId']} · {run['finalState']}", "; ".join(run["qualityFlags"]))
+            figure.savefig(output / (name + ".png"), dpi=160)
+            figure.savefig(output / (name + ".svg"), metadata={"Date": None})
+            plt.close(figure)
+            continue
+        figure, axes = plt.subplots(3, 1, sharex=True, figsize=(9, 7), layout="constrained")
+        prefix = "Synthetic example · " if run.get("synthetic") else ""
+        figure.suptitle(f"{prefix}{run['experimentId']}\n{run['finalState']} · {run['reason']}", fontsize=12)
+        timeline = run["measurement"].get("timeline") or {}
+        fault = (timeline.get("faultConfirmed") or {}).get("elapsedNanos", 0) / 1e9
+        horizon, covered = run["measurement"]["horizonSeconds"], run["measurement"]["coveredDurationSeconds"]
+        controls = run.get("controlTrace", [])
+        x = [row["elapsed_s"] - fault for row in controls]
+        for field, label, style in [("requestedRateBytesPerSecond", "Requested R", "--"), ("appliedRateBytesPerSecond", "Confirmed R", "-")]:
+            axes[0].step(x, [None if row[field] is None else row[field] / MIB for row in controls], where="post", label=label,
+                         linestyle=style, marker="s" if field.startswith("applied") else "o", markersize=5)
+        axes[0].set_ylabel("MiB/s per broker")
+        for field, label, style in [("requestedConcurrency", "Requested C", "--"), ("appliedConcurrency", "Confirmed C", "-"),
+                                     ("activeMovements", "Observed active A", ":")]:
+            axes[1].step(x, [row[field] for row in controls], where="post", label=label, linestyle=style,
+                         marker="x" if field == "activeMovements" else "s" if field.startswith("applied") else "o", markersize=6)
+        from matplotlib.ticker import MaxNLocator
+        axes[1].yaxis.set_major_locator(MaxNLocator(integer=True, min_n_ticks=1))
+        axes[1].set_ylabel("Movement tasks")
+        raw = run.get("requests") or {}
+        completed, planned = raw.get("completedInH") or {}, raw.get("plannedInH") or {}
+        axes[2].axis("off")
+        axes[2].text(.02, .75, f"Runner H {horizon:g}s · lifecycle coverage {covered:g}s · missing SLO trace {run['trace']['missing_seconds']:g}s",
+                     transform=axes[2].transAxes)
+        display = lambda value: "unknown" if value is None else str(value)
+        axes[2].text(.02, .45, f"Completed in source H: {display(completed.get('completed'))} · count error rate: {display(completed.get('errorRate'))}",
+                     transform=axes[2].transAxes)
+        axes[2].text(.02, .15, f"Planned in source H: {display(planned.get('planned'))} · problematic cohort fraction: {display(planned.get('problemOutcomeRate'))}",
+                     transform=axes[2].transAxes)
+        for axis in axes[:2]:
+            axis.axvspan(covered, horizon, color="#dddddd", alpha=.5, label="Unobserved lifecycle tail")
+            axis.set_xlim(0, horizon)
+            axis.grid(alpha=.2)
+            axis.legend(loc="best", fontsize=8)
+        axes[1].set_xlabel("Runner elapsed seconds since confirmed fault; CC/source clocks are separate")
+        axes[1].tick_params(axis="x", labelbottom=True)
+        figure.savefig(output / (name + ".png"), dpi=160)
+        figure.savefig(output / (name + ".svg"), metadata={"Date": None})
+        plt.close(figure)
 
 
 if __name__ == "__main__":

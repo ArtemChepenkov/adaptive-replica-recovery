@@ -22,8 +22,17 @@
     <section class="stat"><span>Критические партиция-секунды</span><strong id="critical-seconds">нет данных</strong><small>Суммарное время партиций с недостаточным числом копий</small></section>
     <section class="stat"><span>Время нарушения SLO</span><strong id="slo-violation">нет данных</strong><small>По записанным окнам измерений</small></section>
     <section class="stat"><span>Максимальный оконный p99</span><strong id="max-p99">нет данных</strong><small>Не является общим p99 всех запросов</small></section>
-    <section class="stat"><span>Средняя доля ошибок</span><strong id="mean-error">нет данных</strong><small>Взвешена по времени окон</small></section>
+    <section class="stat"><span id="mean-error-label">Средняя доля ошибок</span><strong id="mean-error">нет данных</strong><small id="mean-error-detail">Взвешена по времени окон</small></section>
   </div>
+  <section id="v2-results" class="panel" hidden><h2>Общий горизонт и исходы запросов</h2>
+    <p id="measurement-coverage"></p><p id="sample-coverage"></p>
+    <div class="summary-grid">
+      <section class="stat"><span>Проблемные исходы запланированных в H</span><strong id="cohort-error">нет данных</strong><small id="cohort-counts"></small></section>
+      <section class="stat"><span>Успешные завершения внутри H</span><strong id="successful-rps">нет данных</strong><small>Запросов в секунду; хвост завершений после H учитывается отдельно</small></section>
+      <section class="stat"><span>Площадь превышения p99</span><strong id="latency-area">нет данных</strong><small>мс·с по пригодным окнам</small></section>
+    </div>
+    <p id="measurement-flags" class="warning-text"></p><p id="trace-error" class="field-hint"></p>
+  </section>
   <section class="panel"><h2>Полнота результата</h2><p id="coverage" class="warning-text">Загрузка…</p><p id="result-location" class="mono field-hint"></p><p id="files-state" class="field-hint"></p></section>
   <section class="panel"><div class="section-heading"><h2>События эксперимента</h2><span class="step-label">Включая очистку</span></div><div class="table-scroll"><table><thead><tr><th>Время</th><th>Источник</th><th>Уровень</th><th>Сообщение</th></tr></thead><tbody id="events"></tbody></table></div><p id="events-empty" class="empty">Событий нет.</p></section>
 </main>

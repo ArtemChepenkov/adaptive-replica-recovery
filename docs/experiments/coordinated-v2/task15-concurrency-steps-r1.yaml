@@ -1,0 +1,51 @@
+schemaVersion: 1
+revision: task15-concurrency-steps-r1
+declaredOn: '2026-12-03'
+purpose: Isolated technical C actuation and natural draining; no comparative performance claim.
+cases: [concurrency-up-down, draining]
+selector: --concurrency-revision r1
+originalSelector: --concurrency-revision original
+firstAttemptOutput: results/coordinated-v2/acceptance-2026-12-03/concurrency-01
+rationale:
+  - The original common input does not guarantee R reaches its upper bound before the high-load phase.
+  - A C probe requires R at maximum or a measured absence of rate gain; protective C reduction requires R at minimum.
+  - Fixing R makes both bounds true and isolates the second actuator without changing the policy.
+  - Use 768 MiB total seed, 64 MiB per target partition, to retain tasks across the unchanged 15-second probe window.
+  - Disk availability before launch exceeds 20 GiB; additional seed replication fits the available space.
+settings:
+  mode: COORDINATED
+  fixedRateBytesPerSecond: 4194304
+  fixedRateFields: [initialBytesPerSecond, minBytesPerSecond, maxBytesPerSecond, fallbackBytesPerSecond]
+  concurrency: {initial: 2, min: 1, max: 3, step: 1}
+  payloadMiB: 768
+  targetPartitions: 12
+  messageSizeBytes: 32768
+  horizonSeconds: 180
+  loadSchedule:
+    - {seconds: 60, requestsPerSecond: 100}
+    - {seconds: 60, requestsPerSecond: 1000}
+    - {seconds: 60, requestsPerSecond: 100}
+  resources: {profile: normal}
+unchanged:
+  slo: {produceP99Ms: 2500, maxErrorRate: 0.03}
+  healthyEpochs: 4
+  healthyRatio: 0.85
+  concurrencyPeriodSeconds: 15
+  probeWindowSeconds: 15
+  minProgressSamples: 3
+  minGainRatio: 0.1
+  safetyAndAdmissionCriteria: true
+criteria:
+  requireConfirmedIncreaseAndDecreaseForConcurrencyCase: true
+  requireIndependentRateAndManagerReadback: true
+  requireMeasuredProgressAfterEachCChange: true
+  requireTaskStartedAfterConfirmedIncrease: true
+  requireFullTaskLedgerAndTrustedStopBoundary: true
+  requireNoNewAdmissionsWhileActiveAboveCap: true
+  requireNaturalDrainBeforeUserStop: true
+  requireTwoVerifiedResetsAndOriginalConfigs: true
+  requireMatchingStoppedCoordinatorAfterResets: true
+interpretation:
+  - Probe rollback for NO_GAIN or INCOMPARABLE may demonstrate C down but does not demonstrate a useful performance gain.
+  - A missing direction, missing progress or missing natural drain remains a failed technical case.
+  - Preserve the original input and all unsuccessful attempts.

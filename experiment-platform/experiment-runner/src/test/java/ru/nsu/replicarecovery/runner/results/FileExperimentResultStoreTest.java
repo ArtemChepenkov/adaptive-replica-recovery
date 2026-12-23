@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import ru.nsu.replicarecovery.model.ExperimentSpec;
 import ru.nsu.replicarecovery.model.ExperimentState;
+import ru.nsu.replicarecovery.model.ControlStatusV2;
 import ru.nsu.replicarecovery.runner.config.ExperimentSpecLoader;
 import ru.nsu.replicarecovery.runner.domain.ExperimentOutcome;
 import ru.nsu.replicarecovery.runner.lab.CleanupResult;
@@ -41,10 +42,138 @@ class FileExperimentResultStoreTest {
   }
 
   @Test
+  void v2JournalsDeduplicateAcrossRestartAndPersistNormalizedInput() throws Exception {
+    var v2 = new ExperimentSpecLoader().load(new String(getClass().getResourceAsStream("/coordinated-v2/normalized.json")
+        .readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+    var source = json.readValue(Files.readString(Path.of("../common-model/src/test/resources/coordinated-v2/protocol.json")),
+        ru.nsu.replicarecovery.model.ObservationSnapshotV2.class);
+    v2 = new ExperimentSpec(2, v2.name(), v2.timeout(), v2.seed(), source.controlSettings().slo(),
+        v2.load(), source.controlSettings().recovery(), v2.resources(), v2.fault(), v2.measurement());
+    store.create("v2", v2);
+    store.recordControlSource("v2", source, Map.of("runner", "test-revision", "cruiseControl", "test-cc-revision"));
+    store.appendObservation("v2", source);
+    store = new FileExperimentResultStore(root, Clock.fixed(START, java.time.ZoneOffset.UTC));
+    store.appendObservation("v2", source);
+    assertThat(store.observations("v2")).hasSize(1);
+    assertThat(json.readTree(root.resolve("v2/normalized-control.json").toFile()).path("controlHash").asText())
+        .isEqualTo(source.controlHash());
+    assertThatThrownBy(() -> store.recordControlSource("v2", source, Map.of("runner", "changed-revision")))
+        .isInstanceOf(IllegalArgumentException.class);
+    var limits = new ru.nsu.replicarecovery.model.ControlStatusV2.Limits(1_048_576, 2);
+    var requested = new ru.nsu.replicarecovery.model.ControlStatusV2.Action("execution-1", 1, 1,
+        ru.nsu.replicarecovery.model.ControlStatusV2.Coordinate.RATE, limits, limits, "TEST",
+        ru.nsu.replicarecovery.model.ControlStatusV2.ActionStatus.REQUESTED, 1, null, null, null, Map.of());
+    store.appendAction("v2", requested);
+    store.appendAction("v2", requested);
+    var confirmed = new ru.nsu.replicarecovery.model.ControlStatusV2.Action("execution-1", 1, 1,
+        ru.nsu.replicarecovery.model.ControlStatusV2.Coordinate.RATE, limits, limits, "TEST",
+        ru.nsu.replicarecovery.model.ControlStatusV2.ActionStatus.CONFIRMED, 1, 2L, 3L, null, Map.of());
+    store.appendAction("v2", confirmed);
+    assertThat(store.actions("v2")).hasSize(2);
+    assertThat(store.actions("v2")).extracting(entry -> entry.get("actionId"))
+        .containsOnly("execution-1:1");
+    // Confirmation remains immutable; later barrier capture is its own observation/effect.
+    var barrier = new ru.nsu.replicarecovery.model.ObservationBarrier(source.loadSessionId(),
+        source.sourceInstanceId(), 1, 100, START);
+    store.appendEffect("v2", "execution-1", new ControlStatusV2.Effect(1,
+        ControlStatusV2.Coordinate.RATE, 1L, "BARRIER_CAPTURED", 100, null, null));
+    var enriched = new ControlStatusV2.Action("execution-1", 1, 1, ControlStatusV2.Coordinate.RATE,
+        limits, limits, "TEST", ControlStatusV2.ActionStatus.CONFIRMED, 1, 2L, 3L, barrier, Map.of());
+    assertThatThrownBy(() -> store.appendAction("v2", enriched))
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("conflicting duplicate");
+    assertThat(store.actions("v2")).hasSize(3);
+  }
+
+  @Test
+  void effectsRemainDistinctFromActionsAndDeduplicatePollingAcrossRestart() throws Exception {
+    var v2 = new ExperimentSpecLoader().load(new String(getClass().getResourceAsStream("/coordinated-v2/normalized.json")
+        .readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+    store.create("effects", v2);
+    ExperimentResultStore api = store;
+    var first = new ControlStatusV2.Effect(1, ControlStatusV2.Coordinate.CONCURRENCY,
+        3L, "USEFUL", 10, 100.0, "tasks-1");
+    var second = new ControlStatusV2.Effect(2, ControlStatusV2.Coordinate.RATE,
+        null, "UNKNOWN", 20, null, null);
+    api.appendEffect("effects", "execution-1", first);
+    api.appendEffect("effects", "execution-1", second);
+    store = new FileExperimentResultStore(root, Clock.fixed(START, java.time.ZoneOffset.UTC));
+    api = store;
+    api.appendEffect("effects", "execution-1", first);
+    api.appendEffect("effects", "execution-1", second);
+    assertThat(store.actions("effects")).hasSize(2);
+    assertThat(store.actions("effects")).extracting(entry -> entry.get("eventType")).containsOnly("EFFECT");
+    assertThat(store.actions("effects")).extracting(entry -> entry.get("eventId"))
+        .containsExactly("execution-1:effect:1", "execution-1:effect:2");
+    assertThat(store.actions("effects")).allSatisfy(entry -> assertThat(entry).doesNotContainKey("action"));
+    assertThatThrownBy(() -> store.appendEffect("effects", "execution-1",
+        new ControlStatusV2.Effect(2, ControlStatusV2.Coordinate.RATE, null, "DEGRADED", 20, null, null)))
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("conflicting duplicate");
+    assertThatThrownBy(() -> store.appendEffect("effects", "execution-1",
+        new ControlStatusV2.Effect(0, ControlStatusV2.Coordinate.NONE, null, "UNKNOWN", 0, null, null)))
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("must increase");
+    store.appendEffect("effects", "execution-2", first);
+    assertThat(store.actions("effects")).hasSize(3);
+    store.create("legacy-effects", spec());
+    assertThatThrownBy(() -> store.appendEffect("legacy-effects", "execution-1", first))
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("schemaVersion 2");
+  }
+
+  @Test
+  void legacyStoreDefaultsFailExplicitlyInsteadOfDiscardingV2Data() {
+    var legacy = mock(ExperimentResultStore.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+    assertThatThrownBy(() -> legacy.recordControlSource("run", null, Map.of()))
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThatThrownBy(() -> legacy.appendObservation("run", null))
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThatThrownBy(() -> legacy.appendAction("run", null))
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThatThrownBy(() -> legacy.appendEffect("run", "execution", null))
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThatThrownBy(() -> legacy.recordMeasurementTimeline("run", null))
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThatThrownBy(() -> legacy.appendMeasurementMarker("run", Map.of()))
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThatThrownBy(() -> legacy.appendMetricV2("run", null, 0))
+        .isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  @Test
+  void evictedEffectIdsRemainIdempotentAndCannotHideConflictsOrReorderEvents() throws Exception {
+    var v2 = new ExperimentSpecLoader().load(new String(getClass().getResourceAsStream("/coordinated-v2/normalized.json")
+        .readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+    store.create("long-effects", v2);
+    var seeded = new StringBuilder();
+    for (int i = 0; i < 4100; i++) {
+      var effect = new ControlStatusV2.Effect(i, ControlStatusV2.Coordinate.RATE, null, "UNKNOWN", i, null, null);
+      seeded.append(json.writeValueAsString(Map.of("eventType", "EFFECT", "executionId", "execution-1",
+          "eventId", "execution-1:effect:" + i, "effect", effect))).append('\n');
+    }
+    Path journal = root.resolve("long-effects/actions.jsonl");
+    Files.writeString(journal, seeded, java.nio.file.StandardOpenOption.APPEND);
+    store = new FileExperimentResultStore(root, Clock.fixed(START, java.time.ZoneOffset.UTC));
+    for (int repeat = 0; repeat < 2; repeat++) {
+      for (int i = 4036; i < 4100; i++) {
+        store.appendEffect("long-effects", "execution-1",
+            new ControlStatusV2.Effect(i, ControlStatusV2.Coordinate.RATE, null, "UNKNOWN", i, null, null));
+      }
+    }
+    store.appendEffect("long-effects", "execution-1",
+        new ControlStatusV2.Effect(0, ControlStatusV2.Coordinate.RATE, null, "UNKNOWN", 0, null, null));
+    assertThatThrownBy(() -> store.appendEffect("long-effects", "execution-1",
+        new ControlStatusV2.Effect(1, ControlStatusV2.Coordinate.RATE, null, "DEGRADED", 1, null, null)))
+        .hasMessageContaining("conflicting duplicate");
+    store.appendEffect("long-effects", "execution-1",
+        new ControlStatusV2.Effect(4100, ControlStatusV2.Coordinate.NONE, null, "USEFUL", 4100, -1.0, null));
+    try (var lines = Files.lines(journal)) { assertThat(lines.count()).isEqualTo(4101); }
+    assertThat(Files.readString(journal)).startsWith(seeded.toString());
+  }
+
+  @Test
   void readsLegacyExperimentSpecAndRoundTripsUnknownRecoveryMeasurements() throws Exception {
     store.create("legacy", spec());
     Path path = root.resolve("legacy/experiment.json");
     var tree = json.readTree(path.toFile());
+    ((ObjectNode) tree).remove("timeline");
     ((ObjectNode) tree.at("/spec/recovery")).remove("execution");
     ((ObjectNode) tree.at("/spec/recovery")).remove("control");
     ((ObjectNode) tree.at("/spec")).remove("measurement");

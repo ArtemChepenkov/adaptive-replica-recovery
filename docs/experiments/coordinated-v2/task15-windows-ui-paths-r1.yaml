@@ -1,0 +1,16 @@
+schemaVersion: 1
+purpose: TECHNICAL_UI_LAUNCH_NOT_PERFORMANCE_COMPARISON
+declaredBeforeFreshRetry: true
+preservedFailures:
+  - acceptance-2026-12-06/current-closure-01/ui
+  - acceptance-2026-12-06/current-closure-02/ui
+changes:
+  - temporary-wrapper-node-and-playwright-paths-written-as-utf8
+  - known-windows-drive-mount-paths-converted-lexically-without-interop
+  - non-drive-paths-use-wslpath-and-conversion-errors-abort-launch
+unchanged: [policy, java-jars, normalized-input, dataset, slo, horizon, checker]
+verification:
+  redTests: 2
+  pythonRegressionPassed: 304
+  edgeLaunchAndCloseWithoutKafka: true
+remainingProof: REAL_KAFKA_UI_ROUTE

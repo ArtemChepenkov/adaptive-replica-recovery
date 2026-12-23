@@ -25,7 +25,8 @@ public final class MonitoringCollector implements PrometheusClient, AutoCloseabl
   private final ExecutorService readers = Executors.newFixedThreadPool(3, task -> {
     Thread thread = new Thread(task, "monitoring-reader"); thread.setDaemon(true); return thread;
   });
-  private MonitoringSnapshot cached;
+  private volatile MonitoringSnapshot cached;
+  private volatile java.util.function.Consumer<MonitoringSnapshot> publisher = snapshot -> { };
   private long cachedAt;
 
   public MonitoringCollector(String prometheusUrl, String cruiseUrl, String composeProject,
@@ -69,7 +70,13 @@ public final class MonitoringCollector implements PrometheusClient, AutoCloseabl
         prom == null ? null : prom.underReplicatedPartitions(), prom == null ? null : prom.executorReplicaActions(), state,
         List.copyOf(errors));
     cachedAt = System.nanoTime();
+    publisher.accept(cached);
     return cached;
+  }
+
+  public MonitoringSnapshot latestCached() { return cached; }
+  public void publishTo(java.util.function.Consumer<MonitoringSnapshot> publisher) {
+    this.publisher = java.util.Objects.requireNonNull(publisher);
   }
 
   @Override public ResourceMetrics current() {

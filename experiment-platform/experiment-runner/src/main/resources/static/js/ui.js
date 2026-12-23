@@ -104,8 +104,52 @@
     return { ...source, seed, slo: { ...source.slo, produceP99Ms: p99, maxErrorRate: rate } };
   }
 
+  function method(spec) {
+    if (spec?.schemaVersion === 2) {
+      return spec.measurement?.noRecoveryControl ? 'NO_RECOVERY_CONTROL' : spec.recovery?.control?.mode ?? 'UNKNOWN';
+    }
+    return spec?.recovery?.adaptiveThrottleEnabled || spec?.recovery?.throttlePolicy === 'AIMD' ? 'LEGACY_AIMD' : 'FIXED';
+  }
+
+  function validateProfile(spec) {
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('Сценарий должен содержать объект.');
+    if (![1, 2].includes(spec.schemaVersion)) throw new Error('schemaVersion: выберите схему 1 или 2.');
+    if (spec.schemaVersion === 2) {
+      if (!spec.measurement) throw new Error('measurement: укажите горизонт и завершение запросов.');
+      const control = spec.recovery?.control;
+      for (const group of ['mode', 'throttle', 'concurrency', 'observation', 'reaction', 'progress']) {
+        if (control?.[group] == null) throw new Error(`recovery.control.${group}: обязательное поле схемы 2.`);
+      }
+    }
+    return spec;
+  }
+
+  function controlValues(point) {
+    return {
+      requestedRate: point?.requested?.rateBytesPerSecond == null ? null : point.requested.rateBytesPerSecond / 1048576,
+      appliedRate: point?.applied?.rateBytesPerSecond == null ? null : point.applied.rateBytesPerSecond / 1048576,
+      requestedConcurrency: point?.requested?.concurrency ?? null,
+      appliedConcurrency: point?.applied?.concurrency ?? null,
+      active: point?.activeMovements ?? null,
+      progress: point?.progress?.netBytesPerSecond == null ? null : point.progress.netBytesPerSecond / 1048576
+    };
+  }
+
+  function requestResults(measurement) {
+    const result = measurement?.requestOutcomes;
+    return {
+      completionErrorRate: result?.available ? result.completedInH?.errorRate ?? null : null,
+      cohortProblemRate: result?.available ? result.plannedInH?.problemOutcomeRate ?? null : null,
+      successfulRps: result?.available ? result.completedInH?.successfulRps ?? null : null,
+      completed: result?.available ? result.completedInH?.completed ?? null : null,
+      planned: result?.available ? result.plannedInH?.planned ?? null : null,
+      unknown: result?.available ? result.plannedInH?.unknownAfterDrain ?? null : null,
+      notSubmitted: result?.available ? result.plannedInH?.notSubmitted ?? null : null
+    };
+  }
+
   global.RunnerUi = { requestJson, number, percent, timestamp, text, error, events,
-    withOverrides, terminal: state => terminalStates.has(state) };
+    withOverrides, method, validateProfile, controlValues, requestResults, terminal: state => terminalStates.has(state) };
   // A back/forward-cache restore also restores disabled forms and disposed polling.
   if (typeof window !== 'undefined') {
     window.addEventListener('pageshow', event => {

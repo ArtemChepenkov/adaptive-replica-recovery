@@ -65,6 +65,55 @@ class ExperimentApiControllerTest {
   }
 
   @Test
+  void projectsBoundedV2ChartsWithoutInventingAppliedLimitsOrExposingRawHistories() throws Exception {
+    var statusV2 = new ru.nsu.replicarecovery.model.ControlStatusV2(2, "task-1",
+        ru.nsu.replicarecovery.model.ControlStatusV2.Phase.CONTROL_ERROR,
+        ru.nsu.replicarecovery.model.ControlStatusV2.AdmissionState.DRAINING_TO_LIMIT,
+        new ru.nsu.replicarecovery.model.ControlStatusV2.Limits(2_097_152, 1), null, 3, 1, null,
+        new ru.nsu.replicarecovery.model.ControlStatusV2.Progress(1024L, -50.0, true, 10, "tasks"),
+        List.of("PARTIAL_RATE"), List.of());
+    var row = new ExperimentMetricRow(Instant.parse("2026-11-30T00:00:00Z"), null, .1,
+        10, 9, 2_097_152, 1024, 0, 1, false, null, null, null);
+    when(coordinator.metricsV2("run-001")).thenReturn(List.of(
+        new ru.nsu.replicarecovery.runner.results.V2MetricSample(2, 100, row, statusV2)));
+    mvc.perform(get("/api/experiments/run-001/metrics-v2")).andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].runnerElapsedNanos").value(100))
+        .andExpect(jsonPath("$[0].requested.rateBytesPerSecond").value(2_097_152))
+        .andExpect(jsonPath("$[0].applied").value(org.hamcrest.Matchers.nullValue()))
+        .andExpect(jsonPath("$[0].activeMovements").value(3))
+        .andExpect(jsonPath("$[0].progress.netBytesPerSecond").value(-50.0))
+        .andExpect(jsonPath("$[0].observation").doesNotExist())
+        .andExpect(jsonPath("$[0].effects").doesNotExist())
+        .andExpect(jsonPath("$[0].row.monitoring").value(org.hamcrest.Matchers.nullValue()))
+        .andExpect(jsonPath("$[0].sourceAgeNanos").value(org.hamcrest.Matchers.nullValue()));
+  }
+
+  @Test
+  void v2SummaryRemainsUnavailableUntilFinalizationAndIdentifiersAreValidated() throws Exception {
+    when(coordinator.measurementSummary("run-001")).thenThrow(new ExperimentCoordinator.ResultNotReadyException());
+    mvc.perform(get("/api/experiments/run-001/measurement-summary")).andExpect(status().isConflict());
+    mvc.perform(get("/api/experiments/bad.id/metrics-v2")).andExpect(status().isBadRequest());
+    mvc.perform(get("/api/experiments/bad.id/measurement-summary")).andExpect(status().isBadRequest());
+  }
+
+  @Test
+  void optionalResourceEndpointReadsOnlyPublishedCache() throws Exception {
+    var resources = new ru.nsu.replicarecovery.runner.metrics.ControlResourceService();
+    var cacheMvc = MockMvcBuilders.standaloneSetup(new ExperimentApiController(coordinator, loader, catalog, resources))
+        .setMessageConverters(new MappingJackson2HttpMessageConverter(json)).build();
+    cacheMvc.perform(get("/api/experiments/active/resource-observations")).andExpect(status().isNoContent());
+    resources.bindSession("load-1");
+    resources.publish(new ru.nsu.replicarecovery.runner.metrics.MonitoringSnapshot(Instant.parse("2026-11-29T00:00:20Z"),
+        false, Map.of(1, 10.0), Map.of(), Map.of(), Map.of(), null, null, null, List.of("MISSING_CALIBRATION")));
+    cacheMvc.perform(get("/api/experiments/active/resource-observations"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.loadSessionId").value("load-1"))
+        .andExpect(jsonPath("$.sequence").value(0)).andExpect(jsonPath("$.complete").value(false));
+    cacheMvc.perform(get("/api/experiments/active/resource-observations"))
+        .andExpect(jsonPath("$.sequence").value(0));
+    org.mockito.Mockito.verifyNoInteractions(coordinator, catalog);
+  }
+
+  @Test
   void startsNormalizedYamlAndReturnsOnlyTheAcceptedIdentityAndState() throws Exception {
     when(coordinator.start(any())).thenReturn(record(ExperimentState.CREATED));
     mvc.perform(post("/api/experiments").contentType("application/x-yaml").content(YAML))

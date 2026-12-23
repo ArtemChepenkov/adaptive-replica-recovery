@@ -22,10 +22,13 @@ public final class ScenarioCatalog {
     if (!Files.exists(root)) {
       return List.of();
     }
-    try (var files = Files.list(root)) {
+    if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+      throw new IllegalArgumentException("scenario catalog must be a regular directory");
+    }
+    try (var files = Files.walk(root, 4)) {
       List<Profile> profiles = new ArrayList<>();
       for (Path path : files.sorted().toList()) {
-        String filename = path.getFileName().toString();
+        String filename = root.relativize(path).toString().replace('\\', '/');
         String lower = filename.toLowerCase(Locale.ROOT);
         if ((lower.endsWith(".yaml") || lower.endsWith(".yml"))
             && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {

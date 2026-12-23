@@ -314,10 +314,24 @@ def main():
     parser.add_argument("output", type=Path, help="Destination CSV, or example directory for --example")
     parser.add_argument("--scope", choices=SCOPES, help="Restrict the dataset to a campaign phase")
     parser.add_argument("--example", action="store_true", help="Export a 60-second excerpt from one run")
+    parser.add_argument("--coordinated-v2", action="store_true", help="Write a separate V2 JSON dataset including failed/partial runs")
+    parser.add_argument("--load-root", type=Path, help="V2 source archive root containing SESSION/requests.csv")
     args = parser.parse_args()
     root, output = args.root.resolve(), args.output.resolve()
     if not root.is_dir():
         parser.error(f"Results directory does not exist: {root}")
+    if args.coordinated_v2:
+        if args.example:
+            parser.error("--coordinated-v2 does not use the legacy --example exporter")
+        try:
+            from .coordinated_metrics import collect_runs
+        except ImportError:
+            from coordinated_metrics import collect_runs
+        document = collect_runs(root, load_root=args.load_root, scope=args.scope)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(document, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        print(f"Included {len(document['runs'])} V2 runs with all outcomes")
+        return
     if args.example:
         if root == output:
             parser.error("Example destination must differ from the source")
