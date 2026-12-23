@@ -47,6 +47,8 @@ class PageControllerTest {
         .andExpect(status().isOk()).andExpect(view().name("index"))
         .andExpect(model().attribute("simulated", true))
         .andExpect(content().string(containsString("Запустить эксперимент")))
+        .andExpect(content().string(containsString("id=\"schema-version\"")))
+        .andExpect(content().string(containsString("id=\"scenario-document\"")))
         .andExpect(content().string(containsString("data-simulated=\"true\"")))
         .andExpect(content().string(containsString("/js/start-experiment.js")));
   }
@@ -58,6 +60,8 @@ class PageControllerTest {
         .andExpect(status().isOk()).andExpect(view().name("active"))
         .andExpect(model().attribute("experimentId", "run-1"))
         .andExpect(content().string(containsString("Остановить")))
+        .andExpect(content().string(containsString("id=\"v2-control\"")))
+        .andExpect(content().string(containsString("id=\"concurrency-chart\"")))
         .andExpect(content().string(containsString("data-experiment-id=\"run-1\"")))
         .andExpect(content().string(containsString("/vendor/chart.umd.js")));
   }
@@ -71,6 +75,7 @@ class PageControllerTest {
     mvc.perform(get("/experiments/run-1/results"))
         .andExpect(status().isOk()).andExpect(view().name("results"))
         .andExpect(content().string(containsString("Время до безопасного состояния")))
+        .andExpect(content().string(containsString("id=\"v2-results\"")))
         .andExpect(content().string(containsString("/js/results-experiment.js")));
   }
 

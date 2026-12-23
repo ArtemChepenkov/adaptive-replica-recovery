@@ -19,6 +19,37 @@ class ObservationAccumulatorTest {
   private static final Instant START = Instant.parse("2026-11-29T00:00:00Z");
 
   @Test
+  void tenThousandEpochsKeepOnlyBoundedTailsAndActivePendingRequests() {
+    var harness = new Harness(100);
+    harness.plan(0, 0);
+    ObservationSnapshotV2 last = null;
+    for (int epoch = 1; epoch <= 10_000; epoch++) {
+      long elapsed = epoch * 2L;
+      harness.record(epoch, elapsed - 1, elapsed - 1, elapsed, true);
+      if (epoch % 3 == 0) harness.accumulator.captureBarrier(epoch, seconds(elapsed), START.plusSeconds(elapsed));
+      last = harness.snapshot(elapsed);
+    }
+    assertThat(last.epochs()).hasSize(64);
+    assertThat(last.postBarrierEpochs()).hasSizeLessThanOrEqualTo(64);
+    assertThat(last.pending().count()).isEqualTo(1);
+    assertThat(harness.accumulator.retainedBarrierCount()).isEqualTo(8);
+    assertThat(harness.accumulator.retainedObservationCount()).isLessThanOrEqualTo(100);
+    harness.pending.complete(0);
+    assertThat(harness.snapshot(20_001).pending().count()).isZero();
+  }
+
+  @Test
+  void publishesMeasuredClientDiagnosticsAndLeavesUnavailableValuesAbsent() {
+    var harness = new Harness(100);
+    assertThat(harness.snapshot(1).producerDiagnostics()).isEmpty();
+    harness.accumulator.producerDiagnostics(java.util.Map.of("produce-throttle-time-avg", 12.5));
+    assertThat(harness.snapshot(2).producerDiagnostics()).containsEntry("produce-throttle-time-avg", 12.5)
+        .doesNotContainKey("buffer-available-bytes");
+    assertThatThrownBy(() -> harness.accumulator.producerDiagnostics(java.util.Map.of("buffer-available-bytes", Double.NaN)))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
   void cohortUsesPlannedTimeRatherThanLateSubmissionOrCompletion() {
     var harness = new Harness(100);
     harness.now.set(seconds(10));

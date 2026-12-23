@@ -25,6 +25,9 @@ import ru.nsu.replicarecovery.runner.lab.CleanupResult;
 import ru.nsu.replicarecovery.runner.lifecycle.ExperimentCoordinator;
 import ru.nsu.replicarecovery.runner.results.ExperimentMetricRow;
 import ru.nsu.replicarecovery.runner.results.ExperimentSummary;
+import ru.nsu.replicarecovery.runner.results.MeasurementSummaryV2;
+import ru.nsu.replicarecovery.runner.results.V2MetricSample;
+import ru.nsu.replicarecovery.model.ControlStatusV2;
 
 @RestController
 @RequestMapping("/api")
@@ -35,12 +38,26 @@ public class ExperimentApiController {
   private final ExperimentCoordinator coordinator;
   private final ExperimentSpecLoader loader;
   private final ScenarioCatalog scenarios;
+  private final ru.nsu.replicarecovery.runner.metrics.ControlResourceService resources;
 
   public ExperimentApiController(ExperimentCoordinator coordinator, ExperimentSpecLoader loader,
       ScenarioCatalog scenarios) {
+    this(coordinator, loader, scenarios, null);
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public ExperimentApiController(ExperimentCoordinator coordinator, ExperimentSpecLoader loader,
+      ScenarioCatalog scenarios, ru.nsu.replicarecovery.runner.metrics.ControlResourceService resources) {
     this.coordinator = coordinator;
     this.loader = loader;
     this.scenarios = scenarios;
+    this.resources = resources;
+  }
+
+  @GetMapping("/experiments/active/resource-observations")
+  public ResponseEntity<ru.nsu.replicarecovery.runner.metrics.ControlResourceService.ResourceObservations> resourceObservations() {
+    var sample = resources == null ? null : resources.latest();
+    return sample == null ? ResponseEntity.noContent().build() : ResponseEntity.ok(sample);
   }
 
   @PostMapping(value = "/experiments", consumes = {
@@ -73,6 +90,57 @@ public class ExperimentApiController {
     validateId(id);
     return coordinator.metrics(id);
   }
+
+  @GetMapping("/experiments/{id}/metrics-v2")
+  public List<ControlMetricView> metricsV2(@PathVariable String id) {
+    validateId(id);
+    return coordinator.metricsV2(id).stream().map(ControlMetricView::of).toList();
+  }
+
+  @GetMapping("/experiments/{id}/measurement-summary")
+  public MeasurementSummaryV2 measurementSummary(@PathVariable String id) {
+    validateId(id);
+    return coordinator.measurementSummary(id);
+  }
+
+  /** Bounded chart payload: large source epoch histories and action/effect tails stay in the archive. */
+  public record ControlMetricView(long runnerElapsedNanos, ExperimentMetricRow row, Long sourceAgeNanos,
+      Long sourceSequence, Long windowCompleted, Long windowErrors, ControlStatusV2.Limits requested,
+      ControlStatusV2.Limits applied, Integer activeMovements, Integer pendingMovements, ControlStatusV2.Phase phase,
+      ControlStatusV2.AdmissionState admissionState, String decisionReason, ControlStatusV2.Progress progress,
+      ControlStatusV2.ActionStatus actionStatus, String probeOutcome, ActionTiming actionTiming, List<String> qualityFlags) {
+    static ControlMetricView of(V2MetricSample sample) {
+      var c = sample.controlStatus();
+      var o = sample.observation();
+      var r = sample.row();
+      var row = new ExperimentMetricRow(r.timestamp(), r.produceP99Ms(), r.errorRate(), r.offeredRps(), r.achievedRps(),
+          r.throttleBytesPerSecond(), r.remainingBytes(), r.progressBytesPerSecond(), r.criticalPartitions(), r.safeState(),
+          r.brokerCpuPercent(), r.brokerNetworkOutBytesPerSecond(), r.brokerDiskWriteBytesPerSecond(), null);
+      String probe = null;
+      Long effectTime = null;
+      if (c != null) for (var effect : c.effects()) {
+        if (effect.coordinate() == ControlStatusV2.Coordinate.CONCURRENCY) {
+          probe = effect.outcome(); effectTime = effect.observedElapsedNanos();
+        }
+      }
+      var flags = new java.util.ArrayList<String>();
+      if (o != null) flags.addAll(o.qualityFlags());
+      if (c != null) { flags.addAll(c.qualityFlags()); flags.addAll(c.warnings()); }
+      return new ControlMetricView(sample.runnerElapsedNanos(), row, sample.sourceAgeNanos(),
+          o == null ? null : o.snapshotSequence(), o == null ? null : o.slo().completed(), o == null ? null : o.slo().errors(),
+          c == null ? null : c.requested(), c == null ? null : c.applied(), c == null ? null : c.activeMovements(),
+          c == null ? null : c.pendingMovements(), c == null ? null : c.phase(), c == null ? null : c.admissionState(),
+          c == null ? null : c.lastDecisionReason(), c == null ? null : c.progress(),
+          c == null || c.lastAction() == null ? null : c.lastAction().status(), probe,
+          c == null || c.lastAction() == null ? null : new ActionTiming(c.lastAction().decidedElapsedNanos(),
+              c.lastAction().applyStartedElapsedNanos(), c.lastAction().confirmedElapsedNanos(),
+              c.lastAction().barrier() == null ? null : c.lastAction().barrier().plannedAfterElapsedNanos(), effectTime),
+          flags.stream().distinct().toList());
+    }
+  }
+
+  public record ActionTiming(long decidedCcElapsedNanos, Long applyStartedCcElapsedNanos,
+      Long confirmedCcElapsedNanos, Long barrierSourceElapsedNanos, Long effectCcElapsedNanos) { }
 
   @GetMapping("/experiments/{id}/events")
   public Map<String, Object> events(@PathVariable String id) {

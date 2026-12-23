@@ -1,0 +1,7 @@
+timestampEpochMs,sequence,latencyMicros,success,errorClass,bytes,schemaVersion,loadSessionId,sourceInstanceId,plannedElapsedNanos,submittedElapsedNanos,completedElapsedNanos,outcome
+1795996790000,0,1000,true,,100,2,load,source,9999000000,9999000000,10000000000,SUCCESS
+1795996790001,1,400,true,,100,2,load,source,9999500000,9999500000,9999900000,SUCCESS
+1795996789999,2,1000,true,,100,2,load,source,10000000000,10000000000,10001000000,SUCCESS
+1795996769000,3,19000000,false,org.apache.kafka.common.errors.TimeoutException,100,2,load,source,12000000000,12000000000,31000000000,ERROR
+1795996768000,4,19000000,true,,100,2,load,source,13000000000,13000000000,32000000000,SUCCESS
+1795996767000,5,19000000,false,java.util.concurrent.TimeoutException,100,2,load,source,14000000000,14000000000,33000000000,UNKNOWN

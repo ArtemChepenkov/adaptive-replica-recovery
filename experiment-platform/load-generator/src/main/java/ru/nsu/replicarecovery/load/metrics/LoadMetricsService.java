@@ -17,11 +17,14 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.EnumMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ExecutionException;
@@ -45,6 +48,7 @@ import ru.nsu.replicarecovery.model.LoadMetricsSnapshot;
 import ru.nsu.replicarecovery.model.MeasurementSpec;
 import ru.nsu.replicarecovery.model.ObservationBarrier;
 import ru.nsu.replicarecovery.model.ObservationSnapshotV2;
+import ru.nsu.replicarecovery.model.SourceMarkerV2;
 
 @Service
 public final class LoadMetricsService implements AutoCloseable {
@@ -52,7 +56,7 @@ public final class LoadMetricsService implements AutoCloseable {
   private static final ObjectMapper JSON = new ObjectMapper().findAndRegisterModules()
       .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
       .disable(SerializationFeature.WRITE_DURATIONS_AS_TIMESTAMPS);
-  private final Supplier<MessagePublisher> publishers;
+  private final BiFunction<LoadCommand, Boolean, MessagePublisher> publishers;
   private final Path outputDirectory;
   private final Clock clock;
   private final LogFactory logs;
@@ -64,11 +68,7 @@ public final class LoadMetricsService implements AutoCloseable {
     thread.setDaemon(true);
     return thread;
   });
-  private final ScheduledExecutorService sampler = Executors.newSingleThreadScheduledExecutor(action -> {
-    Thread thread = new Thread(action, "load-metrics-sampler");
-    thread.setDaemon(true);
-    return thread;
-  });
+  private final ScheduledExecutorService sampler = newSampler();
   private volatile Session active;
   private boolean closed;
 
@@ -80,7 +80,10 @@ public final class LoadMetricsService implements AutoCloseable {
   public LoadMetricsService(@Value("${load.bootstrap-servers}") String servers,
       @Value("${load.topic}") String topic, @Value("${load.output-directory}") String output,
       @Value("${load.v2.max-observations:65536}") int maxObservations) {
-    this(() -> new KafkaMessagePublisher(servers, topic), Path.of(output), Clock.systemUTC(),
+    this((command, v2) -> new KafkaMessagePublisher(servers,
+        command.load().topic() == null ? topic : command.load().topic(), command.load().effectiveClientId(v2),
+        command.load().targetPartitions()),
+        Path.of(output), Clock.systemUTC(),
         RawRequestLog::new, Duration.ofSeconds(10), maxObservations);
   }
 
@@ -101,6 +104,11 @@ public final class LoadMetricsService implements AutoCloseable {
 
   private LoadMetricsService(Supplier<MessagePublisher> publishers, Path output, Clock clock,
       LogFactory logs, Duration stopTimeout, int maxObservations) {
+    this((command, v2) -> publishers.get(), output, clock, logs, stopTimeout, maxObservations);
+  }
+
+  private LoadMetricsService(BiFunction<LoadCommand, Boolean, MessagePublisher> publishers,
+      Path output, Clock clock, LogFactory logs, Duration stopTimeout, int maxObservations) {
     if (maxObservations <= 0) throw new IllegalArgumentException("load.v2.max-observations must be positive");
     this.publishers = publishers;
     this.outputDirectory = output.toAbsolutePath().normalize();
@@ -126,10 +134,15 @@ public final class LoadMetricsService implements AutoCloseable {
 
   public synchronized LoadStatus start(LoadCommand command, ControlSettingsSnapshot settings,
       MeasurementSpec measurement) {
+    return start(command, settings, measurement, null);
+  }
+
+  public synchronized LoadStatus start(LoadCommand command, ControlSettingsSnapshot settings,
+      MeasurementSpec measurement, Duration maxRunDuration) {
     if (closed || (active != null && !active.completed.isDone())) {
       throw new RunConflictException("a previous run is active or cleanup has not finished");
     }
-    Session session = new Session(command, settings, measurement, clock.instant(), outputDirectory);
+    Session session = new Session(command, settings, measurement, maxRunDuration, clock.instant(), outputDirectory);
     active = session;
     try {
       session.raw = logs.open(session.rawPath, error -> fail(session, error), session.v2 ? 2 : 1);
@@ -142,24 +155,37 @@ public final class LoadMetricsService implements AutoCloseable {
           if (!observation.success()) session.errors.incrementAndGet();
         }
       };
+      Supplier<MessagePublisher> sessionPublisher = () -> {
+        session.publisher = publishers.apply(command, session.v2);
+        return session.publisher;
+      };
       if (session.v2) {
-        session.engine = new OpenLoopLoadEngine(publishers, observer, clock, System::nanoTime,
+        session.engine = new OpenLoopLoadEngine(sessionPublisher, observer, clock, System::nanoTime,
             session.id, sourceInstanceId, session.measurement.cohortDrainTimeout());
         session.accumulator = new ObservationAccumulator(session.id, sourceInstanceId, settings,
             session.engine.pendingRequests(), session.engine::counters, maxObservations);
         prepareV2Output(session);
       } else {
-        session.engine = new OpenLoopLoadEngine(publishers, observer, clock);
+        session.engine = new OpenLoopLoadEngine(sessionPublisher, observer, clock);
       }
       synchronized (session.lifecycle) {
         if (session.failure.get() != null) {
           throw new IllegalStateException("request log initialization failed", session.failure.get());
         }
-        session.engine.start(command);
+        session.engine.start(command, session.v2);
+        if (session.v2) writeProducerPassport(session);
         session.startedAt = clock.instant();
         session.state = "RUNNING";
       }
       session.engine.completion().whenCompleteAsync((ignored, error) -> finish(session, error), finalizer);
+      if (session.v2) {
+        long remaining = Math.max(0, session.maxRunDuration.toNanos() - session.engine.elapsedNanos());
+        session.emergencyDeadline = sampler.schedule(() -> {
+          if (!session.completed.isDone() && !session.engine.hasCompleted()) {
+            fail(session, new IllegalStateException("SOURCE_EMERGENCY_TTL_EXCEEDED"));
+          }
+        }, remaining, TimeUnit.NANOSECONDS);
+      }
       sample(session);
       return status(session);
     } catch (RuntimeException exception) {
@@ -265,6 +291,54 @@ public final class LoadMetricsService implements AutoCloseable {
     }
   }
 
+  public SourceMarkerV2 activatePhases(String sessionId, String activationId) {
+    return captureMarker(sessionId, activationId, SourceMarkerV2.Kind.PHASE_ACTIVATION);
+  }
+
+  public SourceMarkerV2 captureMarker(String sessionId, String markerId, SourceMarkerV2.Kind kind) {
+    Session session = requireV2Session();
+    synchronized (session.lifecycle) {
+      if (!session.id.equals(sessionId) || active != session || markerId == null || markerId.isBlank() || markerId.length() > 128) {
+        throw new RunConflictException("measurement marker requires the matching active source session and marker identity");
+      }
+      SourceMarkerV2 previous = session.markers.get(kind);
+      if (previous != null) {
+        if (!previous.markerId().equals(markerId)) throw new RunConflictException("marker kind already captured by another identity");
+        return previous;
+      }
+      if (kind == null || session.markers.values().stream().anyMatch(marker -> marker.markerId().equals(markerId))
+          || !"RUNNING".equals(session.state) || session.stopRequested || session.engine == null || session.engine.hasCompleted()) {
+        throw new RunConflictException("new markers require a running session and distinct identity");
+      }
+      if (kind == SourceMarkerV2.Kind.H_END && !session.markers.containsKey(SourceMarkerV2.Kind.H_START)) {
+        throw new RunConflictException("measurement end requires a captured measurement start");
+      }
+      try {
+        OpenLoopLoadEngine.Boundary boundary = kind == SourceMarkerV2.Kind.PHASE_ACTIVATION
+            ? session.engine.activatePhases(markerId) : session.engine.captureBoundary(kind == SourceMarkerV2.Kind.H_END);
+        var marker = new SourceMarkerV2(2, session.id, sourceInstanceId, markerId, kind,
+            boundary.elapsedNanos(), clock.instant(), boundary.plannedBefore(), boundary.actuallySubmitted());
+        synchronized (session.observationOutput) {
+          session.markerLog.write(JSON.writeValueAsString(marker));
+          session.markerLog.newLine();
+          session.markerLog.flush();
+        }
+        session.markers.put(kind, marker);
+        if (kind == SourceMarkerV2.Kind.H_END) {
+          session.state = "DRAINING";
+          session.engine.drainMeasurement();
+        }
+        return marker;
+      } catch (IOException exception) {
+        fail(session, exception);
+        throw new UncheckedIOException(exception);
+      } catch (RuntimeException exception) {
+        fail(session, exception);
+        throw exception;
+      }
+    }
+  }
+
   private Session requireV2Session() {
     Session session = active;
     if (session == null || !session.v2 || session.accumulator == null) {
@@ -334,6 +408,13 @@ public final class LoadMetricsService implements AutoCloseable {
     if (session.v2) {
       synchronized (session.observationOutput) {
         if (session.outputClosed || session.accumulator == null || session.observationLog == null) return;
+        Map<String, Double> producerDiagnostics;
+        try {
+          producerDiagnostics = session.publisher == null ? Map.of() : session.publisher.diagnostics();
+        } catch (RuntimeException unavailable) {
+          producerDiagnostics = Map.of();
+        }
+        session.accumulator.producerDiagnostics(producerDiagnostics);
         ObservationSnapshotV2 next = session.accumulator.snapshot(session.engine::elapsedNanos, clock);
         if (session.currentV2 != null && session.currentV2.snapshotSequence() == next.snapshotSequence()) return;
         try {
@@ -385,6 +466,7 @@ public final class LoadMetricsService implements AutoCloseable {
     if (!session.finishing.compareAndSet(false, true)) {
       return;
     }
+    if (session.emergencyDeadline != null) session.emergencyDeadline.cancel(false);
     if (error != null) {
       session.failure.compareAndSet(null, error);
     }
@@ -411,6 +493,7 @@ public final class LoadMetricsService implements AutoCloseable {
       }
       try {
         if (session.observationLog != null) session.observationLog.close();
+        if (session.markerLog != null) session.markerLog.close();
       } catch (IOException failure) {
         session.failure.compareAndSet(null, failure);
       }
@@ -419,6 +502,24 @@ public final class LoadMetricsService implements AutoCloseable {
     synchronized (session.lifecycle) {
       session.state = session.failure.get() != null ? "FAILED"
           : session.stopRequested ? "STOPPED" : "COMPLETED";
+      if (session.v2) {
+        try {
+          var completion = new java.util.LinkedHashMap<String, Object>();
+          completion.put("schemaVersion", 2);
+          completion.put("loadSessionId", session.id);
+          completion.put("sourceInstanceId", sourceInstanceId);
+          completion.put("controlHash", session.accumulator.controlHash());
+          completion.put("state", session.state);
+          completion.put("drainComplete", session.failure.get() == null && session.engine.hasCompleted());
+          completion.put("finishedAt", session.finishedAt);
+          completion.put("counters", session.engine.counters());
+          Files.writeString(session.rawPath.getParent().resolve("completion.json"), JSON.writeValueAsString(completion),
+              StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+        } catch (IOException | RuntimeException failure) {
+          session.failure.compareAndSet(null, failure);
+          session.state = "FAILED";
+        }
+      }
       session.completed.complete(status(session, true));
     }
   }
@@ -450,14 +551,40 @@ public final class LoadMetricsService implements AutoCloseable {
       Files.createDirectories(directory);
       session.observationLog = Files.newBufferedWriter(directory.resolve("observations.jsonl"),
           StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
-      Files.writeString(directory.resolve("source.json"), JSON.writeValueAsString(Map.of(
+      session.markerLog = Files.newBufferedWriter(directory.resolve("markers.jsonl"),
+          StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+      var metadata = new java.util.LinkedHashMap<String, Object>(Map.of(
           "schemaVersion", 2, "loadSessionId", session.id, "sourceInstanceId", sourceInstanceId,
           "maxObservations", maxObservations, "controlHash", session.accumulator.controlHash(),
           "controlSettings", session.settings, "measurement", session.measurement,
-          "load", session.command.load(), "seed", session.command.seed())),
+          "load", session.command.load(), "seed", session.command.seed()));
+      metadata.put("phaseTailPolicy", "HOLD_LAST_UNTIL_H_END");
+      metadata.put("maxRunDuration", session.maxRunDuration);
+      metadata.put("emergencyOutcome", "FAILED");
+      Files.writeString(directory.resolve("source.json"), JSON.writeValueAsString(metadata),
           StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
     } catch (IOException failure) {
       throw new UncheckedIOException("cannot initialize V2 source archive", failure);
+    }
+  }
+
+  private void writeProducerPassport(Session session) {
+    var passport = new java.util.LinkedHashMap<String, Object>();
+    passport.put("schemaVersion", 2);
+    passport.put("loadSessionId", session.id);
+    passport.put("sourceInstanceId", sourceInstanceId);
+    passport.put("clientId", session.command.load().effectiveClientId(true));
+    passport.put("messageSizeBytes", session.command.load().messageSizeBytes());
+    passport.put("settings", session.publisher.settings());
+    passport.put("settingsAvailable", !session.publisher.settings().isEmpty());
+    passport.put("routing", session.publisher.routing());
+    passport.put("brokerRoutingVerified", false);
+    passport.put("quotaAudit", "SEPARATE_BROKER_AUDIT_REQUIRED");
+    try {
+      Files.writeString(session.rawPath.getParent().resolve("producer.json"), JSON.writeValueAsString(passport),
+          StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+    } catch (IOException failure) {
+      throw new UncheckedIOException("cannot persist producer passport", failure);
     }
   }
 
@@ -478,12 +605,24 @@ public final class LoadMetricsService implements AutoCloseable {
     RawRequestLog open(Path path, Consumer<RuntimeException> failure, int schemaVersion);
   }
 
+  private static ScheduledExecutorService newSampler() {
+    var executor = new ScheduledThreadPoolExecutor(1, action -> {
+      Thread thread = new Thread(action, "load-metrics-sampler");
+      thread.setDaemon(true);
+      return thread;
+    });
+    executor.setRemoveOnCancelPolicy(true);
+    return executor;
+  }
+
   private static final class Session {
+    private volatile MessagePublisher publisher;
     final String id = UUID.randomUUID().toString();
     final LoadCommand command;
     volatile Instant startedAt;
     final ControlSettingsSnapshot settings;
     final MeasurementSpec measurement;
+    final Duration maxRunDuration;
     final boolean v2;
     final int messageSizeBytes;
     final RateSchedule schedule;
@@ -505,10 +644,13 @@ public final class LoadMetricsService implements AutoCloseable {
     volatile ObservationAccumulator accumulator;
     volatile ObservationSnapshotV2 currentV2;
     BufferedWriter observationLog;
+    BufferedWriter markerLog;
+    final Map<SourceMarkerV2.Kind, SourceMarkerV2> markers = new EnumMap<>(SourceMarkerV2.Kind.class);
     boolean outputClosed;
     RawRequestLog raw;
+    volatile ScheduledFuture<?> emergencyDeadline;
 
-    Session(LoadCommand command, ControlSettingsSnapshot settings, MeasurementSpec measurement,
+    Session(LoadCommand command, ControlSettingsSnapshot settings, MeasurementSpec measurement, Duration maxRunDuration,
         Instant startedAt, Path output) {
       this.command = command;
       this.startedAt = startedAt;
@@ -516,8 +658,16 @@ public final class LoadMetricsService implements AutoCloseable {
       v2 = settings.recovery().control() != null;
       this.measurement = v2 ? measurement == null ? MeasurementSpec.pilotDefaults() : measurement : null;
       if (this.measurement != null) this.measurement.validate();
+      if (!v2 && maxRunDuration != null) throw new IllegalArgumentException("maxRunDuration requires schemaVersion 2");
+      this.maxRunDuration = v2 ? maxRunDuration == null
+          ? this.measurement.horizon().plus(this.measurement.cohortDrainTimeout()).plusMinutes(5) : maxRunDuration : null;
+      if (v2) {
+        if (this.maxRunDuration.isNegative() || this.maxRunDuration.isZero()) throw new IllegalArgumentException("maxRunDuration must be positive");
+        try { this.maxRunDuration.toNanos(); }
+        catch (ArithmeticException failure) { throw new IllegalArgumentException("maxRunDuration exceeds monotonic range", failure); }
+      }
       messageSizeBytes = command.load().messageSizeBytes();
-      schedule = RateSchedule.of(command.load().schedule());
+      schedule = v2 ? null : RateSchedule.of(command.load().schedule());
       window = v2 ? null : new SlidingLatencyWindow(settings.recovery().metricsWindow());
       rawPath = output.resolve(id).resolve("requests.csv");
     }

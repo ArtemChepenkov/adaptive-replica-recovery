@@ -36,8 +36,9 @@ public class PageController {
 
   @GetMapping("/experiments/{id}")
   String active(@PathVariable String id, Model model) {
-    existing(id);
+    var record = existing(id);
     model.addAttribute("experimentId", id);
+    model.addAttribute("schemaVersion", record.spec() == null ? null : record.spec().schemaVersion());
     return "active";
   }
 

@@ -1,0 +1,23 @@
+schemaVersion: 1
+revision: OWNERSHIP_DIAGNOSTIC_R1
+declaredBeforeNextPhysicalAttempt: true
+purpose: DIAGNOSE_INITIAL_PROFILE_OWNERSHIP_LOSS_NOT_PERFORMANCE_COMPARISON
+preservedFailure: acceptance-2026-12-20/current-closure-09-fast-observer-r2/rate-up-down
+case: rate-up-down
+rateRevision: r3
+payloadMiB: 384
+environment: kafka_4_0_2_task15_r2
+observerRevision: FAST_KAFKA_OBSERVER_R2
+productionChange:
+  file: RecoveryControlLease.java
+  behavior: first_mismatch_WARN_only
+  fields: [execution, generation, key, original, lastOwned, attempted, current]
+  ownershipAndRestoreSemanticsUnchanged: true
+requiredBeforeRun: [lease_and_actuator_tests, recovery_targeted_tests, checkstyleMain, fresh_jar, fresh_unit_capsule]
+interpretation:
+  failure: preserve_exact_first_mismatch_then_normal_cleanup
+  success: confirms_this_attempt_only__does_not_prove_previous_cause_resolved
+  regressionGate: diagnostic_targeted_only__full_gate_required_after_final_fix
+unchanged: [controllerPolicy, rateScenarioR3, workload, slo, horizon, calibrationAdmission,
+  payload, ownershipLossStopsWrites, readbackAndPhysicalEffectChecker, cleanupRequirements]
+prohibited: [ignoreOwnershipLoss, rewriteUnknownOwner, weakenReadback, renameFailedEvidenceAsSuccess]

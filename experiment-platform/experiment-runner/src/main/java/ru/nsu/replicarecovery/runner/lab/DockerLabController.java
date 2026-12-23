@@ -61,12 +61,24 @@ public final class DockerLabController implements LabController {
   @Override public void prepare(ExperimentSpec spec) {
     if (!spec.equals(validated)) throw new IllegalStateException("Lab must be validated before preparation");
     profiles.apply(spec.resources().profile());
-    scheduler = new ResourceProfileScheduler(spec.resources().schedule(), profiles::apply, nanos);
+    scheduler = new ResourceProfileScheduler(spec.resources().schedule(), profiles::apply, nanos, java.time.Clock.systemUTC(),
+        application -> event(application.success() ? "INFO" : "ERROR", "RESOURCE_PROFILE_TIMING " + application));
   }
   @Override public void loadStarted() {
     if (scheduler == null) throw new IllegalStateException("Lab must be prepared before load starts");
+    if (validated.schemaVersion() == 2) {
+      event("INFO", "RESOURCE_TIMELINE_AWAITING_OPERATION_ACTIVATION");
+      return;
+    }
     scheduler.start();
     event("INFO", "RESOURCE_TIMELINE_STARTED");
+  }
+  @Override public void activatePhases() {
+    if (scheduler == null || validated == null || validated.schemaVersion() != 2) {
+      throw new IllegalStateException("phase activation requires a prepared schemaVersion 2 lab");
+    }
+    scheduler.start();
+    event("INFO", "RESOURCE_TIMELINE_ACTIVATED");
   }
   @Override public void tick() { if (scheduler != null) scheduler.tick(); }
   @Override public void injectFault(FaultSpec fault) {

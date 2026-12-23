@@ -62,20 +62,32 @@ class LoadControllerV2Test {
   @Test
   void publishesAndArchivesV2ButKeepsLegacyMetricsAvailable() throws Exception {
     start(Duration.ofMillis(250));
+    String session = service.status().runId();
+    service.captureMarker(session, "h-start", ru.nsu.replicarecovery.model.SourceMarkerV2.Kind.H_START);
+    service.activatePhases(session, "explicit-completion");
+    org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(3))
+        .untilAsserted(() -> assertThat(service.currentV2().slo().successful()).isGreaterThanOrEqualTo(100));
+    service.captureMarker(session, "h-end", ru.nsu.replicarecovery.model.SourceMarkerV2.Kind.H_END);
     var completed = service.completion().get(3, TimeUnit.SECONDS);
     assertThat(completed.state()).isEqualTo("COMPLETED");
     String first = mvc.perform(get("/api/load/v2/metrics/current"))
         .andExpect(status().isOk()).andExpect(jsonPath("$.schemaVersion").value(2))
-        .andExpect(jsonPath("$.slo.completed").value(100))
-        .andExpect(jsonPath("$.rates.successful").value(100))
+        .andExpect(jsonPath("$.slo.completed").value(org.hamcrest.Matchers.greaterThanOrEqualTo(100)))
+        .andExpect(jsonPath("$.rates.successful").value(org.hamcrest.Matchers.greaterThanOrEqualTo(100)))
         .andReturn().getResponse().getContentAsString();
     String repeated = mvc.perform(get("/api/load/v2/metrics/current"))
         .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
     assertThat(json.readTree(repeated).get("snapshotSequence"))
         .isEqualTo(json.readTree(first).get("snapshotSequence"));
     mvc.perform(get("/api/load/metrics/current"))
-        .andExpect(status().isOk()).andExpect(jsonPath("$.requestCount").value(100));
+        .andExpect(status().isOk()).andExpect(jsonPath("$.requestCount").value(org.hamcrest.Matchers.greaterThanOrEqualTo(100)));
     Path run = Path.of(completed.rawLogPath()).getParent();
+    var completion = json.readTree(run.resolve("completion.json").toFile());
+    assertThat(completion.path("drainComplete").asBoolean()).isTrue();
+    assertThat(completion.path("loadSessionId").asText()).isEqualTo(session);
+    var producer = json.readTree(run.resolve("producer.json").toFile());
+    assertThat(producer.path("clientId").asText()).isEqualTo("replica-recovery-v2");
+    assertThat(producer.path("settingsAvailable").asBoolean()).isFalse();
     try (var lines = Files.lines(run.resolve("requests.csv"))) {
       assertThat(lines.findFirst().orElseThrow()).contains("schemaVersion", "plannedElapsedNanos");
     }
@@ -86,6 +98,65 @@ class LoadControllerV2Test {
     assertThat(metadata.get("maxObservations").asInt()).isEqualTo(65536);
     assertThat(metadata.get("seed").asLong()).isEqualTo(42);
     assertThat(metadata.at("/load/schedule/0/requestsPerSecond").asInt()).isEqualTo(400);
+  }
+
+  @Test
+  void activatesIdempotentlyAndArchivesRealMeasurementBoundariesBeforeDraining() throws Exception {
+    start(Duration.ofSeconds(30));
+    String session = service.status().runId();
+    var hStart = Map.of("loadSessionId", session, "markerId", "h-start", "kind", "H_START");
+    mvc.perform(post("/api/load/v2/measurement/markers").contentType(MediaType.APPLICATION_JSON)
+        .content(json.writeValueAsBytes(hStart))).andExpect(status().isOk()).andExpect(jsonPath("$.plannedBefore").exists());
+    byte[] activation = json.writeValueAsBytes(Map.of("loadSessionId", session, "activationId", "operation"));
+    String first = mvc.perform(post("/api/load/v2/phases/activate").contentType(MediaType.APPLICATION_JSON).content(activation))
+        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+    String again = mvc.perform(post("/api/load/v2/phases/activate").contentType(MediaType.APPLICATION_JSON).content(activation))
+        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+    assertThat(json.readTree(again)).isEqualTo(json.readTree(first));
+    mvc.perform(post("/api/load/v2/phases/activate").contentType(MediaType.APPLICATION_JSON)
+        .content(json.writeValueAsBytes(Map.of("loadSessionId", session, "activationId", "different"))))
+        .andExpect(status().isConflict());
+    var hEnd = Map.of("loadSessionId", session, "markerId", "h-end", "kind", "H_END");
+    mvc.perform(post("/api/load/v2/measurement/markers").contentType(MediaType.APPLICATION_JSON)
+        .content(json.writeValueAsBytes(hEnd))).andExpect(status().isOk());
+    var completed = service.completion().get(3, TimeUnit.SECONDS);
+    assertThat(completed.state()).isEqualTo("COMPLETED");
+    mvc.perform(post("/api/load/v2/measurement/markers").contentType(MediaType.APPLICATION_JSON)
+        .content(json.writeValueAsBytes(hEnd))).andExpect(status().isOk());
+    try (var lines = Files.lines(Path.of(completed.rawLogPath()).getParent().resolve("markers.jsonl"))) {
+      assertThat(lines.count()).isEqualTo(3);
+    }
+    mvc.perform(post("/api/load/v2/phases/activate").contentType(MediaType.APPLICATION_JSON)
+        .content(json.writeValueAsBytes(Map.of("loadSessionId", "foreign-session", "activationId", "operation"))))
+        .andExpect(status().isConflict());
+  }
+
+  @Test
+  void phaseTailDoesNotStopBeforeLateHendAndEmergencyTtlFailsAnOrphanSource() throws Exception {
+    var control = RecoveryControlSpec.pilotDefaults(RecoveryControlSpec.Mode.COORDINATED);
+    var recovery = new RecoverySpec("FIXED", false, false, 1, 1, 4, 1, 2, .7,
+        Duration.ofSeconds(2), Duration.ofSeconds(15), Duration.ofSeconds(6), 1, .85, 2, 100,
+        Duration.ofSeconds(4), 1, 1, 3, 3, 3, null, control);
+    var settings = new ru.nsu.replicarecovery.model.ControlSettingsSnapshot(
+        new SloSpec(2500, .03, Duration.ofSeconds(90), 180000), recovery);
+    var phases = new ru.nsu.replicarecovery.load.core.LoadCommand(new LoadSpec(LoadMode.CONSTANT, 128,
+        List.of(new LoadSegment(Duration.ofMillis(10), 100))), 42);
+    var measurement = new ru.nsu.replicarecovery.model.MeasurementSpec(Duration.ofMillis(50), Duration.ofMillis(20),
+        ru.nsu.replicarecovery.model.MeasurementSpec.PhaseAnchor.RECOVERY_STARTED, false);
+    var started = service.start(phases, settings, measurement, Duration.ofSeconds(5));
+    service.captureMarker(started.runId(), "h-start", ru.nsu.replicarecovery.model.SourceMarkerV2.Kind.H_START);
+    service.activatePhases(started.runId(), "operation");
+    org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(2)).until(() -> service.status().requestCount() >= 5);
+    assertThat(service.status().state()).isEqualTo("RUNNING");
+    service.captureMarker(started.runId(), "h-end", ru.nsu.replicarecovery.model.SourceMarkerV2.Kind.H_END);
+    assertThat(service.completion().get(3, TimeUnit.SECONDS).state()).isEqualTo("COMPLETED");
+    var orphan = service.start(phases, settings, measurement, Duration.ofMillis(100));
+    var expired = service.completion().get(3, TimeUnit.SECONDS);
+    assertThat(expired.state()).isEqualTo("FAILED");
+    assertThat(expired.error()).contains("SOURCE_EMERGENCY_TTL_EXCEEDED");
+    var metadata = json.readTree(Files.readString(Path.of(orphan.rawLogPath()).getParent().resolve("source.json")));
+    assertThat(metadata.path("phaseTailPolicy").asText()).isEqualTo("HOLD_LAST_UNTIL_H_END");
+    assertThat(metadata.path("maxRunDuration").asText()).isEqualTo("PT0.1S");
   }
 
   @Test

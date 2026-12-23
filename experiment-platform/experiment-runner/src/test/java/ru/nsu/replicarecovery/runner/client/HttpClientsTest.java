@@ -210,6 +210,9 @@ class HttpClientsTest {
     server.verify(postRequestedFor(urlPathEqualTo("/kafkacruisecontrol/rebalance"))
         .withQueryParam("replication_throttle", equalTo("20971520"))
         .withQueryParam("recovery_control", equalTo("true"))
+        .withoutQueryParam("recovery_control_mode")
+        .withoutQueryParam("recovery_control_session")
+        .withoutQueryParam("recovery_control_config_sha256")
         .withQueryParam("replica_movement_strategies", equalTo("RiskAwareReplicaMovementStrategy")));
   }
 

@@ -1,0 +1,39 @@
+schemaVersion: 1
+revision: task15-source-integrity-r1
+declaredOn: '2026-12-04'
+status: DECLARED_BEFORE_RUN
+cases: [stale, source-lost]
+selector: --source-revision r1
+purpose: Functional isolation of cached/unavailable source and restoration; not a performance comparison.
+rationale:
+  - Original step input combines source failure with 1000 requests/s and requires recovery by H for source-lost.
+  - At 32 KiB per message the high phase offers 31.25 MiB/s, exceeding the 4 MiB/s maximum destination replication limit when live writes target recovering partitions.
+  - This rate calculation motivates an isolated input; it is not a measured bottleneck or a proof of SLO impossibility.
+  - Constant offered traffic separates source-integrity checks from overload/conflict, which remain separate mandatory cases.
+settings:
+  payloadMiB: 192
+  messageSizeBytes: 32768
+  load: {mode: CONSTANT, schedule: [{durationSeconds: 180, requestsPerSecond: 20}]}
+  horizonSeconds: 180
+unchanged:
+  algorithm: true
+  rateAndConcurrencyBounds: true
+  observationAndReactionSettings: true
+  slo: {produceP99Ms: 2500, maxErrorRate: 0.03}
+  fault: {action: STOP_BROKER, target: broker-6, atSeconds: 15}
+  resources: {profile: normal}
+  sourceFailureInjection: {after: ACTUAL_ACTIVE_MOVEMENT, durationSeconds: 16, path: CC_ONLY}
+  independentMeasurementPath: true
+criteria:
+  cachedSourceCannotAuthorizeGrowth: true
+  unavailableSourceMustReturn503: true
+  staleFallbackMustBeIndependentlyReadBack: true
+  measurementSourceMustRemainContinuous: true
+  requireFreshHealthyEpochsBeforeGrowth: true
+  sourceLostRequiresCompletedExperiment: true
+  twoResetsAndOriginalConfigsAndCurrentStoppedRequired: true
+interpretation:
+  - No observations, decisions or successful outcomes are injected.
+  - Completion, metric quality and every existing checker criterion still require physical evidence.
+  - Preserve original input and all outcomes; r1 must not affect other cases.
+  - This input does not establish a performance advantage and cannot replace the frozen comparative workloads.

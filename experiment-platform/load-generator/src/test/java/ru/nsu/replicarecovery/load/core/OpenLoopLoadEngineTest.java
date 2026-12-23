@@ -33,6 +33,50 @@ import ru.nsu.replicarecovery.model.LoadSpec;
 
 class OpenLoopLoadEngineTest {
   @Test
+  void activationRecomputesDeadlinesWithoutResettingSequenceOrRunningTheCancelledBaseCallback() {
+    Fixture fixture = new Fixture();
+    fixture.publisher.delay = Duration.ZERO;
+    var phases = new LoadSpec(LoadMode.STEP, 128, List.of(new LoadSegment(Duration.ofMillis(100), 1),
+        new LoadSegment(Duration.ofMillis(900), 2)));
+    fixture.engine.start(new LoadCommand(phases, 42), true);
+    fixture.time.advanceTo(250_000_000L);
+    fixture.engine.activatePhases("operation");
+    fixture.time.advanceTo(1_050_000_000L);
+    assertThat(fixture.publisher.submissions).extracting(Submission::sequence).containsExactly(0L, 1L);
+    assertThat(fixture.engine.counters().planned()).isEqualTo(2);
+    fixture.time.advanceTo(1_180_000_000L);
+    assertThat(fixture.publisher.submissions).extracting(Submission::sequence).containsExactly(0L, 1L, 2L);
+    fixture.publisher.completeAll();
+    fixture.engine.stop();
+  }
+
+  @Test
+  void deferredWarmupOutlivesOriginalPhasesAndMeasurementCutKeepsLateCallbacks() throws Exception {
+    VirtualTime time = new VirtualTime();
+    FakePublisher publisher = new FakePublisher(time);
+    List<RequestObservation> observed = new CopyOnWriteArrayList<>();
+    var engine = new OpenLoopLoadEngine(() -> publisher, observed::add, time.scheduler, () -> time.now, time.clock,
+        Duration.ofMillis(500), "load", "source");
+    engine.start(command(Duration.ofMillis(10), 100, 42), true);
+    time.advanceTo(50_000_000L);
+    assertThat(engine.isRunning()).isTrue();
+    var end = engine.captureBoundary(true);
+    assertThat(end.elapsedNanos()).isEqualTo(50_000_000L);
+    assertThat(end.plannedBefore()).isEqualTo(5);
+    int submittedAtEnd = publisher.submissions.size();
+    engine.drainMeasurement();
+    time.advanceTo(100_000_000L);
+    publisher.completeAll();
+    engine.completion().get(3, TimeUnit.SECONDS);
+    assertThat(publisher.submissions).hasSize(submittedAtEnd);
+    assertThat(observed).allSatisfy(request -> {
+      assertThat(request.completedElapsedNanos()).isGreaterThan(end.elapsedNanos());
+      assertThat(request.outcome()).isEqualTo(RequestObservation.Outcome.SUCCESS);
+    });
+    engine.close();
+  }
+
+  @Test
   void submitsOneHundredRequestsDespiteTwoHundredMillisecondResponses() {
     Fixture fixture = new Fixture();
     fixture.publisher.delay = Duration.ofMillis(200);

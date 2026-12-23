@@ -1,0 +1,36 @@
+# Independent pilot input; quotas/fixture preparation are explicit CLI operations.
+# prepare-acceptance-data.py final-broker-failure NEW_EVIDENCE --schema-version 2 --payload-mib 192 --client-quota none
+schemaVersion: 2
+name: coordinated-v2-pilot-base
+seed: 20260910
+timeout: 25m
+slo: {produceP99Ms: 2500, maxErrorRate: 0.03, maxViolationTime: 90s, maxViolationAreaMsSeconds: 180000}
+load:
+  mode: CONSTANT
+  clientId: replica-recovery-v2
+  messageSizeBytes: 32768
+  schedule: [{duration: 24m, requestsPerSecond: 100}]
+recovery:
+  riskOrderingEnabled: false
+  requiredCopies: 3
+  requiredDomains: 3
+  control:
+    mode: COORDINATED
+    throttle: {}
+    concurrency: {}
+    observation: {}
+    reaction: {}
+    progress: {}
+  execution:
+    operation: REBALANCE
+    goal: ReplicaDistributionGoal
+    excludedTopics: '^(?!final-recovery$).*'
+    concurrentMovements: 6
+    maxClusterMovements: 6
+measurement:
+  horizon: 15m
+  cohortDrainTimeout: 30s
+  phaseAnchor: RECOVERY_STARTED
+  noRecoveryControl: false
+resources: {profile: normal}
+fault: {action: STOP_BROKER, target: broker-6, at: 30s}

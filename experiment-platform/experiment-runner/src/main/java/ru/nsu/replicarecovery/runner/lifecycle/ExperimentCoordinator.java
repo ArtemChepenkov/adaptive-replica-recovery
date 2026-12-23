@@ -26,6 +26,8 @@ import ru.nsu.replicarecovery.runner.domain.ExperimentOutcome;
 import ru.nsu.replicarecovery.runner.domain.ExperimentRecord;
 import ru.nsu.replicarecovery.runner.lab.*;
 import ru.nsu.replicarecovery.runner.results.*;
+import ru.nsu.replicarecovery.runner.config.NormalizedControlConfig;
+import static ru.nsu.replicarecovery.runner.lifecycle.ExperimentStateMachine.MeasurementStage;
 
 /** One worker owns the external operations. Admission is locked only by its owning caller. */
 public final class ExperimentCoordinator implements AutoCloseable {
@@ -67,21 +69,19 @@ public final class ExperimentCoordinator implements AutoCloseable {
   }
 
   public ExperimentRecord start(ExperimentSpec spec) {
-    // Remove only when V2 actuation and its measurement lifecycle are integrated (V2 Tasks 10–11).
-    if (spec != null && spec.schemaVersion() == 2) {
-      throw new IllegalArgumentException("schemaVersion 2 execution is not enabled until coordinated integration is complete");
-    }
     if (!admission.tryLock()) throw new BusyException("another experiment or reset is in progress");
     try {
       if (closed || blocked || (active != null && !active.done.isDone())) {
         throw new BusyException("experiment active, cleanup pending, or reset required");
       }
       new ExperimentSpecValidator().validate(spec);
+      if (spec.schemaVersion() == 2) validateMeasurementBudget(spec);
       long timeout;
       try { timeout = spec.timeout().toNanos(); }
       catch (ArithmeticException exception) { throw new IllegalArgumentException("timeout exceeds nanosecond range", exception); }
       ExperimentRecord record = store.create(spec);
-      Run run = new Run(record, nanos.getAsLong());
+      Run run = new Run(record, nanos.getAsLong(), spec.schemaVersion() == 2
+          ? new MeasurementTimeline(spec.measurement().horizon(), nanos, clock) : null);
       active = run;
       completions.put(record.id(), run.done);
       run.deadline = deadlines.schedule(() -> {
@@ -110,6 +110,11 @@ public final class ExperimentCoordinator implements AutoCloseable {
 
   public List<ExperimentRecord> list() { return store.list(); }
   public List<ExperimentMetricRow> metrics(String id) { get(id); return store.metrics(id); }
+  public List<V2MetricSample> metricsV2(String id) { get(id); return store.metricsV2(id); }
+  public MeasurementSummaryV2 measurementSummary(String id) {
+    if (!get(id).terminal()) throw new ResultNotReadyException();
+    return store.measurementSummary(id);
+  }
   public List<Map<String, Object>> events(String id) { get(id); return store.events(id); }
   public List<Map<String, Object>> decisions(String id) { get(id); return store.decisions(id); }
   public ExperimentSummary summary(String id) {
@@ -158,6 +163,10 @@ public final class ExperimentCoordinator implements AutoCloseable {
   }
 
   private void execute(Run run) {
+    if (run.timeline != null) {
+      executeV2(run);
+      return;
+    }
     synchronized (run.control) { run.owner = Thread.currentThread(); }
     ExperimentOutcome outcome = ExperimentOutcome.COMPLETED;
     String reason = "RECOVERY_COMPLETED";
@@ -321,6 +330,294 @@ public final class ExperimentCoordinator implements AutoCloseable {
     }
   }
 
+  private void validateMeasurementBudget(ExperimentSpec spec) {
+    try {
+      Duration minimum = spec.fault().at().plus(spec.measurement().horizon()).plus(spec.measurement().cohortDrainTimeout())
+          .plusSeconds(2).plus(cleanupTimeout);
+      if (spec.timeout().compareTo(minimum) <= 0) throw new IllegalArgumentException("timeout must cover preparation, warmup, H, drain and cleanup");
+      long phaseNanos = 0;
+      for (var segment : spec.load().schedule()) phaseNanos = Math.addExact(phaseNanos, segment.duration().toNanos());
+      if (phaseNanos < spec.measurement().horizon().toNanos()) throw new IllegalArgumentException("V2 load phases must cover measurement.horizon");
+      minimum.toNanos();
+    } catch (ArithmeticException exception) {
+      throw new IllegalArgumentException("V2 measurement budget exceeds monotonic range", exception);
+    }
+  }
+
+  private void executeV2(Run run) {
+    synchronized (run.control) { run.owner = Thread.currentThread(); }
+    ExperimentOutcome outcome = ExperimentOutcome.COMPLETED;
+    String reason = "MEASUREMENT_HORIZON_COMPLETED";
+    EarlyTelemetry early = null;
+    try {
+      v2Stage(run, MeasurementStage.PREPARING);
+      lab.beginExperiment(run.record.id(), (severity, message) -> store.appendEvent(run.record.id(), "lab", severity, message));
+      if (simulated) store.appendEvent(run.record.id(), "runner", "WARNING", "SIMULATED_TEST_LAB_NO_PHYSICAL_INFRASTRUCTURE");
+      checkpoint(run);
+      store.transition(run.record.id(), ExperimentState.VALIDATING);
+      var validation = lab.validate(run.record.spec());
+      if (!validation.valid()) throw new IllegalStateException("LAB_VALIDATION_FAILED: " + validation.errors());
+      store.transition(run.record.id(), ExperimentState.PREPARING);
+      lab.prepare(run.record.spec());
+      Duration remainingBudget = run.record.spec().timeout().minusNanos(nanos.getAsLong() - run.startedNanos);
+      Duration needed = run.record.spec().fault().at().plus(run.record.spec().measurement().horizon())
+          .plus(run.record.spec().measurement().cohortDrainTimeout()).plusSeconds(2).plus(cleanupTimeout);
+      if (remainingBudget.compareTo(needed) <= 0) throw new IllegalStateException("INSUFFICIENT_MEASUREMENT_BUDGET_AFTER_PREPARATION");
+      checkpoint(run);
+      run.loadAttempted = true;
+      var started = load.start(run.record.spec());
+      run.loadId = started.runId();
+      checkLoad(run, started);
+      var source = v2Source(run);
+      Map<String, String> revisions = softwareRevisions();
+      store.recordControlSource(run.record.id(), source, revisions);
+      if (revisions.values().stream().anyMatch(value -> value.equals("UNAVAILABLE"))) {
+        store.appendEvent(run.record.id(), "runner", "WARNING", "SOFTWARE_REVISION_UNKNOWN " + revisions);
+      }
+      lab.loadStarted();
+      store.transition(run.record.id(), ExperimentState.WARMING_UP);
+      v2Stage(run, MeasurementStage.WARMING_UP);
+      long warmingAt = nanos.getAsLong();
+      while (nanos.getAsLong() - warmingAt < run.record.spec().fault().at().toNanos()) {
+        checkpoint(run);
+        checkLoad(run, load.status());
+        v2Source(run);
+        pause.await(Duration.ofNanos(Math.min(pollInterval.toNanos(), run.record.spec().fault().at().toNanos()
+            - (nanos.getAsLong() - warmingAt))));
+      }
+      checkpoint(run);
+      store.transition(run.record.id(), ExperimentState.RUNNING);
+      if (run.record.spec().measurement().noRecoveryControl()) cruise.verifyNoRecoveryControl();
+      lab.injectFault(run.record.spec().fault());
+      run.timeline.faultConfirmed();
+      persistTimeline(run);
+      v2Stage(run, MeasurementStage.FAULT_CONFIRMED);
+      markerExchange(run, SourceMarkerV2.Kind.H_START);
+      run.hStartCaptured = true;
+      if (run.record.spec().measurement().noRecoveryControl()) {
+        cruise.verifyNoRecoveryControl();
+        run.timeline.controlPhasesActivated();
+        activateV2Phases(run);
+        v2Stage(run, MeasurementStage.MEASURING);
+      } else {
+        early = new EarlyTelemetry(run);
+        run.recoveryAttempted = true;
+        String task = cruise.startRecovery(run.record.spec(), () -> {
+          checkpoint(run);
+          if (run.timeline.horizonReached()) throw new RunAborted("HORIZON_REACHED_BEFORE_OPERATION_REQUEST");
+          run.timeline.recoveryStarted();
+          persistTimeline(run);
+          v2Stage(run, MeasurementStage.RECOVERY_REQUESTED);
+          activateV2Phases(run);
+          checkpoint(run);
+          if (run.timeline.horizonReached()) throw new RunAborted("HORIZON_REACHED_DURING_PHASE_ACTIVATION");
+        });
+        run.recoveryTaskId = task;
+        run.timeline.recoveryAccepted();
+        persistTimeline(run);
+        store.appendEvent(run.record.id(), "cruise-control", "INFO", "RECOVERY_REQUEST_ACCEPTED " + task);
+        early.close();
+        early = null;
+        v2Stage(run, MeasurementStage.MEASURING);
+      }
+      while (!run.timeline.horizonReached()) {
+        checkpoint(run);
+        checkLoad(run, load.status());
+        RecoveryControlStatus status;
+        if (run.record.spec().measurement().noRecoveryControl()) {
+          cruise.verifyNoRecoveryControl();
+          status = new RecoveryControlStatus(false, false, false, 0, null, null, null, null, "NO_RECOVERY_CONTROL", Map.of());
+        } else {
+          status = cruise.status();
+          run.lastRecovery = status;
+          if (status.active()) run.timeline.firstObservedActive();
+          if (status.failed() || status.controlV2() != null && status.controlV2().phase() == ControlStatusV2.Phase.CONTROL_ERROR) {
+            throw new IllegalStateException("RECOVERY_FAILED: " + status.reason());
+          }
+          if (status.completed() && !status.active()) run.timeline.recoveryFinished();
+        }
+        persistTimeline(run);
+        if (run.timeline.horizonReached()) break;
+        collectV2Metric(run, status);
+        long left = run.timeline.snapshot().plannedHorizonEndElapsedNanos() - run.timeline.snapshot().observedNow().elapsedNanos();
+        if (left > 0) pause.await(Duration.ofNanos(Math.min(pollInterval.toNanos(), left)));
+      }
+      if (!run.record.spec().measurement().noRecoveryControl() && run.timeline.snapshot().recoveryFinished() == null) {
+        outcome = ExperimentOutcome.FAILED;
+        reason = "RECOVERY_UNCONFIRMED_BY_HORIZON";
+      }
+    } catch (Exception exception) {
+      if (run.timedOut || nanos.getAsLong() - run.startedNanos >= run.record.spec().timeout().toNanos()) {
+        outcome = ExperimentOutcome.FAILED; reason = "TIMEOUT";
+      } else if (run.stopRequested.get()) {
+        outcome = ExperimentOutcome.CANCELLED; reason = "USER_STOP";
+      } else {
+        outcome = ExperimentOutcome.FAILED;
+        reason = exception instanceof RunAborted ? exception.getMessage() : "EXECUTION_FAILED";
+      }
+      try { store.appendEvent(run.record.id(), "runner", "ERROR", exception.getClass().getSimpleName() + ": " + exception.getMessage()); }
+      catch (RuntimeException ignored) { }
+    } finally {
+      if (early != null) {
+        try { early.close(); }
+        catch (RuntimeException failure) { outcome = ExperimentOutcome.FAILED; reason = "EARLY_TELEMETRY_FAILED"; }
+      }
+      synchronized (run.control) {
+        run.cleaning = true;
+        if (run.deadline != null) run.deadline.cancel(false);
+        Thread.interrupted();
+        if (run.timedOut) { outcome = ExperimentOutcome.FAILED; reason = "TIMEOUT"; }
+        else if (run.stopRequested.get()) { outcome = ExperimentOutcome.CANCELLED; reason = "USER_STOP"; }
+      }
+      RuntimeException persistenceFailure = null;
+      try {
+        run.timeline.measurementStopped();
+        persistTimeline(run);
+        if (run.timeline.snapshot().faultConfirmed() != null) v2Stage(run, MeasurementStage.H_END);
+        if (run.loadAttempted) stopAndDrainV2(run);
+      } catch (Exception failure) {
+        Thread.interrupted();
+        if (outcome == ExperimentOutcome.COMPLETED) { outcome = ExperimentOutcome.FAILED; reason = "MEASUREMENT_DRAIN_FAILED"; }
+        try { store.appendEvent(run.record.id(), "runner", "ERROR", "V2_STOP_OR_DRAIN_FAILED: " + failure.getMessage()); }
+        catch (RuntimeException ignored) { }
+      }
+      try {
+        v2Stage(run, MeasurementStage.CLEANUP);
+        store.planOutcome(run.record.id(), outcome, reason);
+      } catch (RuntimeException failure) { persistenceFailure = failure; }
+      CleanupResult cleaned = cleanup(run);
+      try {
+        if (persistenceFailure == null) {
+          ExperimentRecord current = store.get(run.record.id());
+          if (current.state() == ExperimentState.STOPPING) store.transition(current.id(), ExperimentState.CLEANING_UP);
+          persistTimeline(run);
+          store.finish(run.record.id(), cleaned);
+          run.measurementStage = new ExperimentStateMachine().measurementTransition(run.measurementStage, MeasurementStage.TERMINAL);
+        }
+      } catch (RuntimeException failure) { persistenceFailure = failure; }
+      admission.lock();
+      try {
+        blocked = !cleaned.success() || persistenceFailure != null;
+        if (persistenceFailure == null) run.done.complete(store.get(run.record.id()));
+        else run.done.completeExceptionally(persistenceFailure);
+      } catch (RuntimeException failure) { blocked = true; run.done.completeExceptionally(failure); }
+      finally { admission.unlock(); }
+      synchronized (run.control) { run.owner = null; Thread.interrupted(); }
+    }
+  }
+
+  private void v2Stage(Run run, MeasurementStage stage) {
+    if (run.measurementStage == stage) return;
+    run.measurementStage = new ExperimentStateMachine().measurementTransition(run.measurementStage, stage);
+    store.appendEvent(run.record.id(), "runner", "INFO", "MEASUREMENT_STAGE_" + stage
+        + " runnerElapsedNanos=" + run.timeline.snapshot().observedNow().elapsedNanos());
+  }
+
+  private void persistTimeline(Run run) { store.recordMeasurementTimeline(run.record.id(), run.timeline.snapshot()); }
+
+  private void activateV2Phases(Run run) {
+    markerExchange(run, SourceMarkerV2.Kind.PHASE_ACTIVATION);
+    lab.activatePhases();
+    persistTimeline(run);
+  }
+
+  private void markerExchange(Run run, SourceMarkerV2.Kind kind) {
+    var before = run.timeline.snapshot().observedNow();
+    String id = run.record.id() + ":" + kind;
+    SourceMarkerV2 source = kind == SourceMarkerV2.Kind.PHASE_ACTIVATION ? load.activatePhases(id) : load.captureMeasurementMarker(id, kind);
+    var after = run.timeline.snapshot().observedNow();
+    if (!run.loadId.equals(source.loadSessionId()) || !run.sourceId.equals(source.sourceInstanceId())
+        || kind != source.kind() || !id.equals(source.markerId())) {
+      throw new IllegalStateException("MEASUREMENT_MARKER_SOURCE_CHANGED");
+    }
+    store.appendMeasurementMarker(run.record.id(), Map.of("eventId", id, "sourceMarker", source,
+        "runnerBeforeElapsedNanos", before.elapsedNanos(), "runnerAfterElapsedNanos", after.elapsedNanos(),
+        "runnerBeforeUtc", before.utc(), "runnerAfterUtc", after.utc(), "rttNanos", after.elapsedNanos() - before.elapsedNanos()));
+  }
+
+  private void stopAndDrainV2(Run run) throws InterruptedException {
+    if (run.hStartCaptured) {
+      markerExchange(run, SourceMarkerV2.Kind.H_END);
+      v2Stage(run, MeasurementStage.COHORT_DRAIN);
+    } else {
+      load.stop();
+    }
+    long start = nanos.getAsLong();
+    long maximum = run.record.spec().measurement().cohortDrainTimeout().plusSeconds(2).toNanos();
+    while (true) {
+      var status = load.status();
+      if (status.cleanupComplete() && status.outstandingRequests() == 0) {
+        if ("FAILED".equals(status.state())) throw new IllegalStateException("LOAD_FAILED_DURING_DRAIN");
+        return;
+      }
+      if (nanos.getAsLong() - start >= maximum) throw new IllegalStateException("COHORT_DRAIN_TIMEOUT");
+      pause.await(Duration.ofNanos(Math.min(pollInterval.toNanos(), maximum - (nanos.getAsLong() - start))));
+    }
+  }
+
+  private ObservationSnapshotV2 v2Source(Run run) {
+    var sample = load.observationsV2();
+    if (sample == null || !run.loadId.equals(sample.loadSessionId())
+        || !NormalizedControlConfig.controlHash(run.record.spec()).equals(sample.controlHash())
+        || !new ControlSettingsSnapshot(run.record.spec().slo(), run.record.spec().recovery()).equals(sample.controlSettings())) {
+      throw new IllegalStateException("LOAD_V2_SOURCE_SETTINGS_OR_SESSION_CHANGED");
+    }
+    if (run.lastSource != null && (!run.sourceId.equals(sample.sourceInstanceId())
+        || sample.snapshotSequence() < run.lastSource.snapshotSequence() || sample.sourceElapsedNanos() < run.lastSource.sourceElapsedNanos()
+        || sample.rates().planned() < run.lastSource.rates().planned()
+        || sample.rates().actuallySubmitted() < run.lastSource.rates().actuallySubmitted()
+        || sample.rates().completed() < run.lastSource.rates().completed()
+        || sample.rates().successful() < run.lastSource.rates().successful()
+        || sample.snapshotSequence() == run.lastSource.snapshotSequence() && !sample.equals(run.lastSource))) {
+      throw new IllegalStateException("LOAD_V2_SOURCE_RESET_OR_PAYLOAD_CHANGED");
+    }
+    if (run.lastSource == null || sample.snapshotSequence() > run.lastSource.snapshotSequence()
+        && sample.sourceElapsedNanos() > run.lastSource.sourceElapsedNanos()) run.lastSourceAdvanceNanos = nanos.getAsLong();
+    if (nanos.getAsLong() - run.lastSourceAdvanceNanos > run.record.spec().recovery().control().observation().maxSnapshotAge().toNanos()) {
+      throw new IllegalStateException("LOAD_V2_SOURCE_STALE");
+    }
+    run.sourceId = sample.sourceInstanceId();
+    run.lastSource = sample;
+    store.appendObservation(run.record.id(), sample);
+    return sample;
+  }
+
+  private void collectV2Metric(Run run, RecoveryControlStatus status) {
+    var source = v2Source(run);
+    PrometheusClient.ResourceMetrics resources;
+    try { resources = monitor.current(); }
+    catch (RuntimeException unavailable) { resources = null; }
+    if (resources == null) resources = new PrometheusClient.ResourceMetrics(null, null, null);
+    long elapsed = run.timeline.snapshot().observedNow().elapsedNanos();
+    if (run.timeline.horizonReached() || elapsed <= run.lastV2MetricNanos) return;
+    var aggregate = source.slo();
+    Long progress = status.progressBytesPerSecond() != null && status.progressBytesPerSecond() >= 0 ? status.progressBytesPerSecond() : null;
+    var row = new ExperimentMetricRow(clock.instant(), aggregate.p99Ms(), aggregate.completed() == 0 ? 0
+        : (double) aggregate.errors() / aggregate.completed(), source.rates().offeredRps(), source.rates().successfulRps(),
+        status.throttleBytesPerSecond(), status.remainingBytes(), progress, status.criticalPartitions(), status.safeState(),
+        resources.brokerCpuPercent(), resources.brokerNetworkOutBytesPerSecond(), resources.brokerDiskWriteBytesPerSecond(), resources.monitoring());
+    store.appendMetricV2(run.record.id(), row, elapsed, status.controlV2(), source,
+        Math.max(0, nanos.getAsLong() - run.lastSourceAdvanceNanos));
+    run.lastV2MetricNanos = elapsed;
+    if (status.controlV2() != null) {
+      var control = status.controlV2();
+      if (control.lastAction() != null) store.appendAction(run.record.id(), control.lastAction());
+      for (var effect : control.effects()) store.appendEffect(run.record.id(), control.executionId(), effect);
+    }
+  }
+
+  private static Map<String, String> softwareRevisions() {
+    var values = new java.util.LinkedHashMap<String, String>();
+    for (String component : List.of("runner", "loadGenerator", "cruiseControl")) {
+      String value = System.getProperty("replica." + component + ".revision");
+      if (value == null || value.isBlank()) value = System.getenv("REPLICA_" + component.toUpperCase(java.util.Locale.ROOT) + "_REVISION");
+      values.put(component + ".gitRevision", value == null || value.isBlank() ? "UNAVAILABLE" : value);
+    }
+    String version = ExperimentCoordinator.class.getPackage().getImplementationVersion();
+    values.put("runner.packageVersion", version == null ? "UNAVAILABLE" : version);
+    return Map.copyOf(values);
+  }
+
   private void checkpoint(Run run) {
     checkCancellation(run);
     lab.tick();
@@ -330,6 +627,10 @@ public final class ExperimentCoordinator implements AutoCloseable {
   private void appendEarlyMetric(Run run, RecoveryControlStatus observation) {
     checkCancellation(run);
     checkLoad(run, load.status());
+    if (run.timeline != null) {
+      collectV2Metric(run, observation);
+      return;
+    }
     LoadMetricsSnapshot sample = load.metrics();
     validateMetrics(run, sample);
     checkCancellation(run);
@@ -340,7 +641,8 @@ public final class ExperimentCoordinator implements AutoCloseable {
 
   private void appendMetric(Run run, ExperimentMetricRow row) {
     if (run.lastMetricAt != null && !row.timestamp().isAfter(run.lastMetricAt)) {
-      throw new IllegalStateException("metric clock did not advance after the previous observation");
+      throw new IllegalStateException("metric clock did not advance after the previous observation: previous="
+          + run.lastMetricAt + ", current=" + row.timestamp() + ", thread=" + Thread.currentThread().getName());
     }
     store.appendMetric(run.record.id(), row);
     run.lastMetricAt = row.timestamp();
@@ -365,6 +667,10 @@ public final class ExperimentCoordinator implements AutoCloseable {
           TimeUnit.NANOSECONDS.sleep(pollInterval.toNanos());
           if (stopping) break;
           RecoveryControlStatus observation = cruise.observeBeforeRecovery(run.record.spec());
+          if (observation == null && run.timeline != null) {
+            observation = new RecoveryControlStatus(false, false, false, 0, null, null, null, null,
+                "PRE_RECOVERY_OBSERVATION_UNAVAILABLE", Map.of());
+          }
           if (observation == null) throw new IllegalStateException("early Kafka observation is unavailable");
           if (!stopping) appendEarlyMetric(run, observation);
         }
@@ -414,6 +720,7 @@ public final class ExperimentCoordinator implements AutoCloseable {
 
   private CleanupResult cleanup(Run run) {
     List<String> errors = new ArrayList<>();
+    ControlStatusV2 finalControl = null;
     if (run == null || run.loadAttempted) {
       try {
         var stopped = load.stop();
@@ -442,6 +749,18 @@ public final class ExperimentCoordinator implements AutoCloseable {
           }
         }
         cruise.restoreRecoverySettings();
+        if (run != null && run.record.spec().schemaVersion() == 2 && run.recoveryTaskId != null && errors.isEmpty()) {
+          try {
+            finalControl = finalControlStatus(run);
+            if (finalControl == null) {
+              store.appendEvent(run.record.id(), "runner", "WARNING", "FINAL_CONTROL_STATUS_UNAVAILABLE");
+            }
+          } catch (Exception unavailable) {
+            Thread.interrupted();
+            store.appendEvent(run.record.id(), "runner", "WARNING",
+                "FINAL_CONTROL_STATUS_UNAVAILABLE: " + unavailable.getMessage());
+          }
+        }
       } catch (Exception exception) { errors.add("RECOVERY_STOP: " + exception.getMessage()); Thread.interrupted(); }
     }
     try {
@@ -449,7 +768,28 @@ public final class ExperimentCoordinator implements AutoCloseable {
       if (result == null || !result.attempted()) errors.add("LAB_CLEANUP_NOT_ATTEMPTED");
       else if (!result.success()) errors.addAll(result.errors().isEmpty() ? List.of("LAB_CLEANUP_FAILED") : result.errors());
     } catch (RuntimeException exception) { errors.add("LAB_CLEANUP: " + exception.getMessage()); }
+    if (run != null && errors.isEmpty() && finalControl != null) {
+      try { store.recordFinalControlStatus(run.record.id(), run.recoveryTaskId, finalControl); }
+      catch (RuntimeException failure) { errors.add("FINAL_CONTROL_STATUS_PERSISTENCE: " + failure.getMessage()); }
+    }
     return new CleanupResult(true, errors.isEmpty(), errors);
+  }
+
+  private ControlStatusV2 finalControlStatus(Run run) throws InterruptedException {
+    long begin = nanos.getAsLong();
+    while (true) {
+      RecoveryControlStatus observed = cruise.status();
+      ControlStatusV2 control = observed.controlV2();
+      if (observed.active() || observed.failed() || control == null || !run.recoveryTaskId.equals(control.executionId())) return null;
+      if (control.phase() == ControlStatusV2.Phase.STOPPED) {
+        var counts = control.configWrites();
+        boolean settled = counts == null || counts.invocationAttempts() - counts.synchronousFailures()
+            - counts.asyncCompletedBatches() - counts.asyncFailedBatches() == 0;
+        return control.applied() == null && settled ? control : null;
+      }
+      if (control.phase() != ControlStatusV2.Phase.STOPPING || nanos.getAsLong() - begin >= cleanupTimeout.toNanos()) return null;
+      pause.await(pollInterval);
+    }
   }
 
   @PreDestroy
@@ -492,6 +832,13 @@ public final class ExperimentCoordinator implements AutoCloseable {
   private static final class Run {
     final ExperimentRecord record;
     final long startedNanos;
+    final MeasurementTimeline timeline;
+    MeasurementStage measurementStage;
+    boolean hStartCaptured;
+    String sourceId;
+    ObservationSnapshotV2 lastSource;
+    long lastSourceAdvanceNanos;
+    long lastV2MetricNanos = -1;
     final AtomicBoolean stopRequested = new AtomicBoolean();
     final Object control = new Object();
     final CompletableFuture<ExperimentRecord> done = new CompletableFuture<>();
@@ -500,12 +847,15 @@ public final class ExperimentCoordinator implements AutoCloseable {
     volatile boolean cleaning;
     boolean loadAttempted;
     boolean recoveryAttempted;
+    String recoveryTaskId;
     boolean monitoringWarning;
     String loadId;
     RecoveryControlStatus lastRecovery;
     Instant lastMetricAt;
     Map<String, Object> lastDecision;
     ScheduledFuture<?> deadline;
-    Run(ExperimentRecord record, long startedNanos) { this.record = record; this.startedNanos = startedNanos; }
+    Run(ExperimentRecord record, long startedNanos, MeasurementTimeline timeline) {
+      this.record = record; this.startedNanos = startedNanos; this.timeline = timeline;
+    }
   }
 }

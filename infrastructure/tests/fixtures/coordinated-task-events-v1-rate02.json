@@ -1,0 +1,360 @@
+{
+  "provenance": "REAL_KAFKA_RATE02_CAPTURE_NOT_A_PASS_RESULT",
+  "sourcePath": "results/coordinated-v2/acceptance-2026-12-02/rate-02/rate-up-down/control-final.json",
+  "sourceSha256": "e5ace9f0a381fbd0c933b42b3a022fd7309d43ea5abc495eb93ab9e7d5fe1817",
+  "coordinatedTaskEvents": {
+    "schemaVersion": 1,
+    "executionId": "8bfe1ad8-d28b-4412-a221-33fef4ecd603",
+    "clockId": "8bfe1ad8-d28b-4412-a221-33fef4ecd603:coordinated",
+    "monotonicOriginNanos": 2724442237109,
+    "firstRetainedSequence": 0,
+    "nextSequence": 20,
+    "droppedEvents": 0,
+    "truncated": false,
+    "finalized": true,
+    "events": [
+      {
+        "sequence": 0,
+        "elapsedNanos": 2636335780,
+        "kind": "ADMITTED",
+        "taskId": 0,
+        "topic": "__consumer_offsets",
+        "partition": 30,
+        "sourceBroker": 5,
+        "targetBrokers": [
+          4
+        ],
+        "activeBefore": 0,
+        "activeAfter": 1,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 1,
+        "elapsedNanos": 2636554417,
+        "kind": "ADMITTED",
+        "taskId": 15,
+        "topic": "final-recovery",
+        "partition": 4,
+        "sourceBroker": 1,
+        "targetBrokers": [
+          3
+        ],
+        "activeBefore": 1,
+        "activeAfter": 2,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 2,
+        "elapsedNanos": 7674680933,
+        "kind": "COMPLETED",
+        "taskId": 0,
+        "topic": "__consumer_offsets",
+        "partition": 30,
+        "sourceBroker": 5,
+        "targetBrokers": [
+          4
+        ],
+        "activeBefore": 2,
+        "activeAfter": 1,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 3,
+        "elapsedNanos": 7824866339,
+        "kind": "ADMITTED",
+        "taskId": 1,
+        "topic": "final-recovery",
+        "partition": 11,
+        "sourceBroker": 5,
+        "targetBrokers": [
+          1
+        ],
+        "activeBefore": 1,
+        "activeAfter": 2,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 4,
+        "elapsedNanos": 138263676214,
+        "kind": "COMPLETED",
+        "taskId": 15,
+        "topic": "final-recovery",
+        "partition": 4,
+        "sourceBroker": 1,
+        "targetBrokers": [
+          3
+        ],
+        "activeBefore": 2,
+        "activeAfter": 1,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 5,
+        "elapsedNanos": 138383153253,
+        "kind": "ADMITTED",
+        "taskId": 2,
+        "topic": "final-recovery",
+        "partition": 7,
+        "sourceBroker": 5,
+        "targetBrokers": [
+          1
+        ],
+        "activeBefore": 1,
+        "activeAfter": 2,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 6,
+        "elapsedNanos": 148473882264,
+        "kind": "COMPLETED",
+        "taskId": 1,
+        "topic": "final-recovery",
+        "partition": 11,
+        "sourceBroker": 5,
+        "targetBrokers": [
+          1
+        ],
+        "activeBefore": 2,
+        "activeAfter": 1,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 7,
+        "elapsedNanos": 148579997596,
+        "kind": "ADMITTED",
+        "taskId": 3,
+        "topic": "__consumer_offsets",
+        "partition": 14,
+        "sourceBroker": 2,
+        "targetBrokers": [
+          4
+        ],
+        "activeBefore": 1,
+        "activeAfter": 2,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 8,
+        "elapsedNanos": 153616295533,
+        "kind": "COMPLETED",
+        "taskId": 3,
+        "topic": "__consumer_offsets",
+        "partition": 14,
+        "sourceBroker": 2,
+        "targetBrokers": [
+          4
+        ],
+        "activeBefore": 2,
+        "activeAfter": 1,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 9,
+        "elapsedNanos": 153710396295,
+        "kind": "ADMITTED",
+        "taskId": 4,
+        "topic": "__consumer_offsets",
+        "partition": 43,
+        "sourceBroker": 2,
+        "targetBrokers": [
+          4
+        ],
+        "activeBefore": 1,
+        "activeAfter": 2,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 10,
+        "elapsedNanos": 158745830955,
+        "kind": "COMPLETED",
+        "taskId": 4,
+        "topic": "__consumer_offsets",
+        "partition": 43,
+        "sourceBroker": 2,
+        "targetBrokers": [
+          4
+        ],
+        "activeBefore": 2,
+        "activeAfter": 1,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 11,
+        "elapsedNanos": 158848008830,
+        "kind": "ADMITTED",
+        "taskId": 5,
+        "topic": "__consumer_offsets",
+        "partition": 1,
+        "sourceBroker": 4,
+        "targetBrokers": [
+          3
+        ],
+        "activeBefore": 1,
+        "activeAfter": 2,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 12,
+        "elapsedNanos": 163880157880,
+        "kind": "COMPLETED",
+        "taskId": 5,
+        "topic": "__consumer_offsets",
+        "partition": 1,
+        "sourceBroker": 4,
+        "targetBrokers": [
+          3
+        ],
+        "activeBefore": 2,
+        "activeAfter": 1,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 13,
+        "elapsedNanos": 164124900181,
+        "kind": "ADMITTED",
+        "taskId": 6,
+        "topic": "__consumer_offsets",
+        "partition": 16,
+        "sourceBroker": 1,
+        "targetBrokers": [
+          4
+        ],
+        "activeBefore": 1,
+        "activeAfter": 2,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 14,
+        "elapsedNanos": 169226280286,
+        "kind": "COMPLETED",
+        "taskId": 6,
+        "topic": "__consumer_offsets",
+        "partition": 16,
+        "sourceBroker": 1,
+        "targetBrokers": [
+          4
+        ],
+        "activeBefore": 2,
+        "activeAfter": 1,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 15,
+        "elapsedNanos": 169325152753,
+        "kind": "ADMITTED",
+        "taskId": 7,
+        "topic": "__consumer_offsets",
+        "partition": 45,
+        "sourceBroker": 1,
+        "targetBrokers": [
+          4
+        ],
+        "activeBefore": 1,
+        "activeAfter": 2,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 16,
+        "elapsedNanos": 174436777590,
+        "kind": "COMPLETED",
+        "taskId": 7,
+        "topic": "__consumer_offsets",
+        "partition": 45,
+        "sourceBroker": 1,
+        "targetBrokers": [
+          4
+        ],
+        "activeBefore": 2,
+        "activeAfter": 1,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 17,
+        "elapsedNanos": 174536694569,
+        "kind": "ADMITTED",
+        "taskId": 8,
+        "topic": "__consumer_offsets",
+        "partition": 41,
+        "sourceBroker": 4,
+        "targetBrokers": [
+          3
+        ],
+        "activeBefore": 1,
+        "activeAfter": 2,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 18,
+        "elapsedNanos": 176824434484,
+        "kind": "DEAD",
+        "taskId": 2,
+        "topic": "final-recovery",
+        "partition": 7,
+        "sourceBroker": 5,
+        "targetBrokers": [
+          1
+        ],
+        "activeBefore": 2,
+        "activeAfter": 1,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      },
+      {
+        "sequence": 19,
+        "elapsedNanos": 176824498490,
+        "kind": "DEAD",
+        "taskId": 8,
+        "topic": "__consumer_offsets",
+        "partition": 41,
+        "sourceBroker": 4,
+        "targetBrokers": [
+          3
+        ],
+        "activeBefore": 1,
+        "activeAfter": 0,
+        "actualManagerC": 2,
+        "confirmedAdmissionC": 2,
+        "effectiveAdmissionC": 2
+      }
+    ],
+    "currentManagerC": null,
+    "currentConfirmedAdmissionC": null
+  }
+}

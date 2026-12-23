@@ -1,6 +1,5 @@
 package ru.nsu.replicarecovery.load.core;
 
-import java.math.BigInteger;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Random;
@@ -92,10 +91,14 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
   }
 
   public synchronized void start(LoadCommand command) {
+    start(command, false);
+  }
+
+  public synchronized void start(LoadCommand command, boolean deferPhases) {
     if (closed || (active != null && !active.completion.isDone())) {
       throw new IllegalStateException("engine is closed or a previous run has not finished");
     }
-    RateSchedule schedule = RateSchedule.of(command.load().schedule());
+    RateSchedule schedule = deferPhases ? RateSchedule.awaitingActivation(command.load().schedule()) : RateSchedule.of(command.load().schedule());
     byte[] payload = new byte[command.load().messageSizeBytes()];
     new Random(command.seed()).nextBytes(payload);
     active = new Run(command, schedule, payload, publishers.get(), nanoTime.getAsLong());
@@ -131,12 +134,52 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
     synchronized (run.counterMonitor) {
       long elapsed = Math.max(0, nanoTime.getAsLong() - run.startedAt);
       long plannedUntil = run.stoppedElapsedNanos < 0 ? elapsed : Math.min(elapsed, run.stoppedElapsedNanos);
-      return new Counters(Math.max(run.submitted, plannedCount(run.command, plannedUntil)),
+      return new Counters(Math.max(run.submitted, run.schedule.plannedCount(plannedUntil)),
           run.submitted, run.completed, run.successful, elapsed);
     }
   }
 
   public record Counters(long planned, long actuallySubmitted, long completed, long successful, long elapsedNanos) { }
+
+  public synchronized Boundary activatePhases(String id) {
+    Run run = requireAccepting();
+    long elapsed = run.schedule.activate(id, elapsedNanos());
+    if (run.next != null) run.next.cancel(false);
+    scheduleNext(run);
+    synchronized (run.counterMonitor) {
+      return new Boundary(elapsed, run.schedule.plannedBefore(elapsed), run.submitted);
+    }
+  }
+
+  /** The source marker is captured under the send monitor; draining never blocks the marker caller. */
+  public synchronized Boundary captureBoundary(boolean stopScheduling) {
+    Run run = requireAccepting();
+    long elapsed;
+    if (stopScheduling) {
+      stopScheduling(run);
+      elapsed = run.stoppedElapsedNanos;
+    } else {
+      elapsed = elapsedNanos();
+    }
+    synchronized (run.counterMonitor) {
+      return new Boundary(elapsed, run.schedule.plannedBefore(elapsed), run.submitted);
+    }
+  }
+
+  private Run requireAccepting() {
+    Run run = active;
+    if (run == null || !run.accepting || run.completion.isDone()) throw new IllegalStateException("load is no longer scheduling");
+    return run;
+  }
+
+  public record Boundary(long elapsedNanos, long plannedBefore, long actuallySubmitted) { }
+
+  /** Start the bounded finisher after the caller has durably recorded the stop boundary. */
+  public synchronized void drainMeasurement() {
+    Run run = active;
+    if (run == null || run.accepting) throw new IllegalStateException("measurement must stop scheduling before drain");
+    requestFinish(run);
+  }
 
   public synchronized CompletableFuture<Void> completion() {
     return active == null ? CompletableFuture.completedFuture(null) : active.completion.copy();
@@ -192,7 +235,8 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
     long deadline = run.schedule.deadlineNanos(run.sequence);
     long delay = Math.max(0, deadline - (nanoTime.getAsLong() - run.startedAt));
     try {
-      run.next = scheduler.schedule(() -> submit(run), delay, TimeUnit.NANOSECONDS);
+      long generation = ++run.schedulingGeneration;
+      run.next = scheduler.schedule(() -> submit(run, generation), delay, TimeUnit.NANOSECONDS);
     } catch (RuntimeException exception) {
       run.failure = exception;
       stopScheduling(run);
@@ -200,8 +244,8 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
     }
   }
 
-  private synchronized void submit(Run run) {
-    if (active != run || !run.accepting) {
+  private synchronized void submit(Run run, long generation) {
+    if (active != run || !run.accepting || generation != run.schedulingGeneration) {
       return;
     }
     long deadline = run.schedule.deadlineNanos(run.sequence);
@@ -366,6 +410,7 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
     long completed;
     long successful;
     long stoppedElapsedNanos = -1;
+    long schedulingGeneration;
 
     Run(LoadCommand command, RateSchedule schedule, byte[] payload,
         MessagePublisher publisher, long startedAt) {
@@ -385,21 +430,4 @@ public final class OpenLoopLoadEngine implements AutoCloseable {
     });
   }
 
-  // Count integrated demand, including requests whose scheduler task has not run yet.
-  private static long plannedCount(LoadCommand command, long elapsedNanos) {
-    BigInteger billion = BigInteger.valueOf(1_000_000_000L);
-    BigInteger integrated = BigInteger.ZERO;
-    BigInteger total = BigInteger.ZERO;
-    long remaining = elapsedNanos;
-    for (var segment : command.load().schedule()) {
-      long duration = segment.duration().toNanos();
-      BigInteger rate = BigInteger.valueOf(segment.requestsPerSecond());
-      total = total.add(BigInteger.valueOf(duration).multiply(rate));
-      long observed = Math.min(remaining, duration);
-      integrated = integrated.add(BigInteger.valueOf(observed).multiply(rate));
-      remaining -= observed;
-    }
-    BigInteger totalRequests = total.add(billion.subtract(BigInteger.ONE)).divide(billion);
-    return integrated.divide(billion).add(BigInteger.ONE).min(totalRequests).longValueExact();
-  }
 }

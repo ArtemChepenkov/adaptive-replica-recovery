@@ -1,0 +1,19 @@
+schemaVersion: 1
+revision: KAFKA_4_0_2_ENV_R1
+declaredBeforeNextPhysicalAttempt: true
+purpose: TECHNICAL_ACCEPTANCE_NOT_FINAL_COMPARISON
+upstreamIssue: https://issues.apache.org/jira/browse/KAFKA-19888
+kafkaImage: replica-recovery-kafka:4.0.2-task15
+imageId: sha256:1d4b945a44be5630661a2486f8778d476a7a0613d97c2a1baa4c3d0e7a405105
+base: apache/kafka:4.0.2@sha256:836cafdad9f4825880d7cf1d5a21202915ae2527bd0ef1c3600c526ed7814d1f
+defaultWithoutOverride: replica-recovery-kafka:4.0.0
+launcherCwd: /tmp
+verification:
+  actualOldJarNegativeHistogramReproduced: true
+  actualNewJarNegativeThenPositiveCount2: true
+  pythonRegressionPassed: 304
+  malformedImageRejectedBeforeLabCreation: true
+unchanged: [controllerPolicy, javaJars, scenarioInputs, dataset, slo, horizon, completePayloadReadGuard, checker]
+requiredPhysicalChecks: [selectedImageForAllSixBrokers, payloadReadAllRecords, uiRoute, legacyFixedAndAimd]
+preservedAttempts: [current-closure-01, current-closure-02, current-closure-03]
+notClaimed: [industrialEquivalence, fullStabilityAgainstArbitraryClockJumps, retrospectiveCauseOfEveryPriorFailure]

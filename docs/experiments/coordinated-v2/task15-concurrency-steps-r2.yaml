@@ -1,0 +1,65 @@
+schemaVersion: 1
+revision: task15-concurrency-steps-r2
+declaredOn: '2026-12-04'
+status: DECLARED_BEFORE_RUN
+purpose: Closed-loop C actuation under a comparable stationary workload; no performance comparison.
+cases: [concurrency-up-down, draining]
+selector: --concurrency-revision r2
+priorRevision: task15-concurrency-steps-r1
+priorAttempt:
+  output: results/coordinated-v2/acceptance-2026-12-03/concurrency-01
+  retainedOutcome: FAIL
+  observations:
+    - C generation 4 was held for 2.005 seconds across the workload change at 60 seconds; its independent readback crossed generations.
+    - Generations 5-7 had measured negative net progress during overload, not simply missing samples.
+    - One natural drain and safe admissions were proven, but the complete technical criterion did not pass.
+rationale:
+  - C probe usefulness requires comparable offered load and task group; the scheduled workload jump intentionally invalidated a probe.
+  - Hold offered load constant to isolate the C mechanism instead of testing resource/load disturbance at the same time.
+  - Restrict this technical input to C=2..3, so a protective decrease is one configured step, analogous to the narrow R acceptance input.
+  - Minimum C=1, overload and multi-step protection remain mandatory in their own cases and unit tests.
+settings:
+  mode: COORDINATED
+  fixedRateBytesPerSecond: 2097152
+  concurrency: {initial: 2, min: 2, max: 3, step: 1}
+  payloadMiB: 768
+  messageSizeBytes: 32768
+  horizonSeconds: 180
+  load: {mode: CONSTANT, schedule: [{durationSeconds: 180, requestsPerSecond: 20}]}
+  plannedRequests: 3600
+  resources: {profile: normal}
+unchanged:
+  policyImplementation: true
+  slo: {produceP99Ms: 2500, maxErrorRate: 0.03}
+  healthyRatio: 0.85
+  healthyEpochs: 4
+  concurrencyPeriodSeconds: 15
+  probeWindowSeconds: 15
+  minProgressSamples: 3
+  minGainRatio: 0.1
+  fault: {action: STOP_BROKER, target: broker-6, atSeconds: 15}
+criteria:
+  requireBothConfirmedCDirectionsForConcurrencyCase: true
+  requireIndependentReadbackForEachConfirmedCChange: true
+  requireMeasuredNonnegativeProgressAfterEachConfirmedCChange: true
+  requireNewTaskAfterConfirmedIncrease: true
+  requireCompleteTaskLedger: true
+  forbidAdmissionsWhileActiveAboveCap: true
+  requireNaturalDrainBeforeUserStop: true
+  forbidControlInducedTaskAborts: true
+  requireTwoVerifiedResetsAndOriginalConfigs: true
+  requireMatchingStoppedCoordinatorAfterResets: true
+interpretation:
+  - No decision or metric is injected, and no success is guaranteed by selecting this input.
+  - Incomplete readback, missing progress or missing directions remain FAIL.
+  - Probe rollback can demonstrate actuation without demonstrating a useful throughput gain.
+  - The lower offered workload is for functional isolation; it must not be used to claim superiority in the comparative matrix.
+  - Preserve original, r1 and every failed attempt; the original selector remains reproducible.
+preRunPlanning:
+  draftNeverExecuted: {rateMiBps: 4, requestsPerSecond: 100}
+  finalizedBeforeImplementationAndRun: {rateMiBps: 2, requestsPerSecond: 20}
+  reasons:
+    - A lower fixed rate gives the 64 MiB seed per partition more time to remain active during the unchanged 15-second C probe.
+    - Planned offered traffic is 40 requests per 2-second epoch and 300 per 15-second SLO window; adequacy still requires actual completions.
+    - The lighter stationary client stream reduces the chance of testing overload instead of slot admission.
+    - Quota is an upper bound, not an asserted copying rate; actual progress and all gate criteria must still be measured.

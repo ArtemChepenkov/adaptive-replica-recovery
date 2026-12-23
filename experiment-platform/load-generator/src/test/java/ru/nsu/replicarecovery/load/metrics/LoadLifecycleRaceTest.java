@@ -47,6 +47,9 @@ class LoadLifecycleRaceTest {
     try (var service = new LoadMetricsService(() -> publisher(new CountDownLatch(1)), directory,
         Clock.systemUTC(), (path, failure) -> raw)) {
       service.start(command(Duration.ofMillis(10)), ObservationAccumulatorTest.settings());
+      String session = service.status().runId();
+      service.captureMarker(session, "h-start", ru.nsu.replicarecovery.model.SourceMarkerV2.Kind.H_START);
+      service.captureMarker(session, "h-end", ru.nsu.replicarecovery.model.SourceMarkerV2.Kind.H_END);
       try {
         assertThat(closing.await(3, TimeUnit.SECONDS)).isTrue();
         var snapshot = service.currentV2();

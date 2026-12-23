@@ -1,0 +1,34 @@
+schemaVersion: 1
+revision: task15-conflict-r1
+declaredOn: '2026-12-04'
+status: DECLARED_BEFORE_RUN
+selector: --conflict-revision r1
+cases: [conflict]
+purpose: Reach the actual positive recovery minimum while observing an SLO violation; not a performance comparison.
+rationale:
+  - A requested C=1 with two active tasks is draining, not the actual minimum required by the conflict criterion.
+  - Heavy live writes can delay natural completion beyond H; constant light traffic isolates the state transition.
+settings:
+  payloadMiB: 192
+  messageSizeBytes: 32768
+  load: {mode: CONSTANT, schedule: [{durationSeconds: 180, requestsPerSecond: 20}]}
+  sloProduceP99Ms: 1
+  horizonSeconds: 180
+unchanged:
+  priorConflictLatencyThreshold: true
+  errorThreshold: true
+  algorithmAndRecoverySettings: true
+  faultAndResources: true
+  checker: true
+criteria:
+  actualAppliedRateEqualsPositiveMinimum: true
+  actualAppliedConcurrencyEqualsMinimum: true
+  activeMovementsAtOrBelowMinimum: true
+  independentSloViolationObservation: true
+  conflictPhaseObserved: true
+  zeroRecoveryForbidden: true
+  twoResetsAndOriginalConfigsAndCurrentStoppedRequired: true
+interpretation:
+  - No SLO violation or decision is fabricated; absence of the required state remains FAIL.
+  - A conflict at the configured minimum does not prove that SLO is unattainable without recovery.
+  - Original input remains reproducible; r1 must not change any other case.

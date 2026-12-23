@@ -81,8 +81,13 @@ class CoordinatedSpecLoaderTest {
       String document = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
       var json = new ObjectMapper().findAndRegisterModules()
           .disable(SerializationFeature.WRITE_DURATIONS_AS_TIMESTAMPS);
+      var expected = json.readTree(document);
+      ((com.fasterxml.jackson.databind.node.ObjectNode) expected.path("load"))
+          .put("clientId", "replica-recovery-v2");
+      ((com.fasterxml.jackson.databind.node.ObjectNode) expected.path("load")).putNull("topic");
+      ((com.fasterxml.jackson.databind.node.ObjectNode) expected.path("load")).putNull("targetPartitions");
       assertThat(json.readTree(json.writeValueAsString(loader.load(document))))
-          .isEqualTo(json.readTree(document));
+          .isEqualTo(expected);
     }
   }
 

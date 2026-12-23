@@ -14,19 +14,12 @@ cd /tmp
 check="$ROOT/infrastructure/tests/acceptance-check.py"
 prepare="$ROOT/infrastructure/tests/prepare-acceptance-data.sh"
 source "$ROOT/infrastructure/tests/acceptance-runtime.sh"
+source "$ROOT/infrastructure/tests/acceptance-common.sh"
 active_id=''
 compose=()
 node_bin=${TASK14_NODE:-node}
 ui_script="$ROOT/infrastructure/tests/acceptance-ui.cjs"
 playwright_module=${TASK14_PLAYWRIGHT_MODULE:-}
-
-get() { curl -fsS --connect-timeout 3 --max-time 12 "$1"; }
-kafka() {
-  "${compose[@]}" exec -T -e KAFKA_HEAP_OPTS=-Xmx128m broker-1 "/opt/kafka/bin/kafka-$1.sh" \
-    --bootstrap-server broker-1:9092 "${@:2}"
-}
-
-terminal() { jq -e '.state == "COMPLETED" or .state == "FAILED" or .state == "CANCELLED"' "$1" >/dev/null; }
 
 cleanup() {
   local result=$? attempt
@@ -46,21 +39,6 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-
-wait_model() {
-  local proof=$1 goal=$2 attempt partitions
-  partitions=$(jq '[.topics[].partitions | length] | add' "$proof/fixture.json")
-  for attempt in {1..90}; do
-    if get "$cc/state?json=true" > "$proof/model-ready.json" &&
-      jq -e --arg goal "$goal" --argjson n "$partitions" \
-        '.ExecutorState.state == "NO_TASK_IN_PROGRESS" and (($goal | split(",")) - .AnalyzerState.readyGoals | length == 0)
-        and .MonitorState.numTotalPartitions >= ($n + 15) and .MonitorState.numValidPartitions >= $n' \
-        "$proof/model-ready.json" >/dev/null; then return 0; fi
-    sleep 3
-  done
-  echo "Cruise Control did not build a model for $goal" >&2
-  return 1
-}
 
 watch_experiment() {
   local label=$1 proof=$2 result=$3 fallback=$4 attempt changed=false restored=false

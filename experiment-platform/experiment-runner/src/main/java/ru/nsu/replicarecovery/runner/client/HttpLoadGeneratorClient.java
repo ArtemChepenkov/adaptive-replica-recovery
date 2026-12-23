@@ -8,23 +8,99 @@ import java.util.Set;
 import ru.nsu.replicarecovery.model.ExperimentSpec;
 import ru.nsu.replicarecovery.model.ExperimentSpecValidator;
 import ru.nsu.replicarecovery.model.LoadMetricsSnapshot;
+import ru.nsu.replicarecovery.model.ObservationSnapshotV2;
+import ru.nsu.replicarecovery.model.SourceMarkerV2;
+import ru.nsu.replicarecovery.runner.config.NormalizedControlConfig;
 
 public final class HttpLoadGeneratorClient implements LoadGeneratorClient {
   // Generator stop drains pending sends before replying; ordinary requests keep their shorter deadline.
   private static final Duration STOP_RESPONSE_TIMEOUT = Duration.ofSeconds(30);
-  private static final Set<String> STATES = Set.of("IDLE", "STARTING", "RUNNING", "STOPPING", "STOPPED", "COMPLETED", "FAILED");
+  private static final Set<String> STATES = Set.of("IDLE", "STARTING", "RUNNING", "DRAINING", "STOPPING", "STOPPED", "COMPLETED", "FAILED");
   private final HttpJsonTransport http;
+  private SourceBinding sourceBinding;
+  private String sourceInstanceId;
 
   public HttpLoadGeneratorClient(String baseUrl) { this(new HttpJsonTransport(baseUrl)); }
   HttpLoadGeneratorClient(HttpJsonTransport http) { this.http = http; }
 
   @Override
-  public LoadStatus start(ExperimentSpec spec) {
-    return decodeStatus(http.post("/api/load/start", Map.of("load", spec.load(), "slo", spec.slo(),
-        "recovery", spec.recovery(), "seed", spec.seed())).body());
+  public synchronized LoadStatus start(ExperimentSpec spec) {
+    Map<String, Object> request = new java.util.LinkedHashMap<>(Map.of("load", spec.load(), "slo", spec.slo(),
+        "recovery", spec.recovery(), "seed", spec.seed()));
+    if (spec.schemaVersion() == 2) {
+      request.put("measurement", spec.measurement());
+      request.put("maxRunDuration", spec.timeout());
+    }
+    LoadStatus started = decodeStatus(http.post("/api/load/start", request).body());
+    if (spec.schemaVersion() == 2) {
+      sourceBinding = new SourceBinding(started.runId(), NormalizedControlConfig.controlHash(spec),
+          new ru.nsu.replicarecovery.model.ControlSettingsSnapshot(spec.slo(), spec.recovery()));
+      sourceInstanceId = null;
+      sourceInstanceId = observationsV2().sourceInstanceId();
+    } else {
+      sourceBinding = null;
+      sourceInstanceId = null;
+    }
+    return started;
   }
 
   @Override public LoadStatus status() { return decodeStatus(http.get("/api/load/status")); }
+
+  @Override public synchronized ObservationSnapshotV2 observationsV2() {
+    JsonNode node = http.get("/api/load/v2/metrics/current");
+    if (!node.path("schemaVersion").isIntegralNumber() || node.path("schemaVersion").intValue() != 2) {
+      throw new IllegalArgumentException("Load Generator must provide metrics schemaVersion 2");
+    }
+    try {
+      ObservationSnapshotV2 value = http.json.readerFor(ObservationSnapshotV2.class)
+          .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES).readValue(node);
+      if (!NormalizedControlConfig.controlHash(value.controlSettings()).equals(value.controlHash())) {
+        throw new IllegalArgumentException("controlHash does not match controlSettings");
+      }
+      if (sourceBinding != null) {
+        if (!sourceBinding.session().equals(value.loadSessionId())
+            || !sourceBinding.hash().equals(value.controlHash())
+            || !sourceBinding.settings().equals(value.controlSettings())) {
+          throw new IllegalArgumentException("active Load Generator session/source/settings/hash changed");
+        }
+      }
+      return value;
+    } catch (IOException | IllegalArgumentException exception) {
+      throw new IllegalArgumentException("invalid Load Generator metrics schemaVersion 2", exception);
+    }
+  }
+
+  private record SourceBinding(String session, String hash,
+      ru.nsu.replicarecovery.model.ControlSettingsSnapshot settings) { }
+
+  @Override public synchronized SourceMarkerV2 activatePhases(String activationId) {
+    requireSourceBinding();
+    return marker(http.post("/api/load/v2/phases/activate", Map.of("loadSessionId", sourceBinding.session(),
+        "activationId", activationId)).body(), activationId, SourceMarkerV2.Kind.PHASE_ACTIVATION);
+  }
+
+  @Override public synchronized SourceMarkerV2 captureMeasurementMarker(String markerId, SourceMarkerV2.Kind kind) {
+    requireSourceBinding();
+    if (kind == SourceMarkerV2.Kind.PHASE_ACTIVATION) throw new IllegalArgumentException("use activatePhases");
+    return marker(http.post("/api/load/v2/measurement/markers", Map.of("loadSessionId", sourceBinding.session(),
+        "markerId", markerId, "kind", kind)).body(), markerId, kind);
+  }
+
+  private void requireSourceBinding() {
+    if (sourceBinding == null || sourceInstanceId == null) throw new IllegalStateException("no bound schemaVersion 2 source");
+  }
+
+  private SourceMarkerV2 marker(JsonNode node, String id, SourceMarkerV2.Kind kind) {
+    try {
+      SourceMarkerV2 value = http.json.readerFor(SourceMarkerV2.class)
+          .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES).readValue(node);
+      if (!sourceBinding.session().equals(value.loadSessionId()) || !sourceInstanceId.equals(value.sourceInstanceId())
+          || !id.equals(value.markerId()) || kind != value.kind()) throw new IllegalArgumentException("source marker identity mismatch");
+      return value;
+    } catch (IOException | IllegalArgumentException exception) {
+      throw new RemoteCallException("invalid source measurement/phase marker", exception);
+    }
+  }
   @Override public LoadStatus stop() {
     return decodeStatus(http.post("/api/load/stop", null, STOP_RESPONSE_TIMEOUT).body());
   }

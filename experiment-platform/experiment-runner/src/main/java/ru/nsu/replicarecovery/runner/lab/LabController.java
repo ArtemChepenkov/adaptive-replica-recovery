@@ -11,6 +11,7 @@ import ru.nsu.replicarecovery.model.FaultSpec;
 public interface LabController {
   default void beginExperiment(String id, BiConsumer<String, String> eventSink) { }
   default void loadStarted() { }
+  default void activatePhases() { }
   default void tick() { }
   default Instant observedFaultAt() { return null; }
   default LabValidation validate(ExperimentSpec spec) {

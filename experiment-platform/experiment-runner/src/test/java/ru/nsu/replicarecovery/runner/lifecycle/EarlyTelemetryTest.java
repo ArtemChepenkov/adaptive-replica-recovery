@@ -130,14 +130,56 @@ class EarlyTelemetryTest {
     }
   }
 
+  @Test
+  void backwardWallClockAfterJoinedCollectorFailsClosedWithUsefulDiagnostics() throws Exception {
+    var instant = new java.util.concurrent.atomic.AtomicReference<>(Instant.parse("2026-12-05T08:00:00Z"));
+    var backwardRead = new java.util.concurrent.atomic.AtomicBoolean();
+    Clock controlled = mock(Clock.class);
+    when(controlled.instant()).thenAnswer(invocation -> backwardRead.getAndSet(false)
+        ? Instant.parse("2026-12-05T07:59:58Z") : instant.updateAndGet(value -> value.plusMillis(1)));
+    when(controlled.getZone()).thenReturn(java.time.ZoneOffset.UTC);
+    Fixture fixture = new Fixture(controlled);
+    CountDownLatch collected = new CountDownLatch(1);
+    var collector = new java.util.concurrent.atomic.AtomicReference<Thread>();
+    when(fixture.cruise.observeBeforeRecovery(any())).thenAnswer(invocation -> {
+      if (Thread.currentThread().getName().equals("experiment-early-telemetry")) {
+        collector.set(Thread.currentThread());
+        collected.countDown();
+      }
+      return observation(1, false);
+    });
+    when(fixture.cruise.startRecovery(any())).thenAnswer(invocation -> {
+      assertThat(collected.await(2, TimeUnit.SECONDS)).isTrue();
+      return "task-1";
+    });
+    PrometheusClient monitor = () -> {
+      assertThat(collector.get()).isNotNull();
+      assertThat(collector.get().isAlive()).isFalse();
+      backwardRead.set(true);
+      return new PrometheusClient.ResourceMetrics(1.0, 2.0, 3.0);
+    };
+    try (var coordinator = fixture.coordinator(monitor)) {
+      String id = coordinator.start(fixture.spec).id();
+      assertThat(coordinator.completion(id).get(5, TimeUnit.SECONDS).state()).isEqualTo(ExperimentState.FAILED);
+      assertThat(coordinator.events(id).toString()).contains("metric clock did not advance", "previous=", "current=", "thread=experiment-worker");
+      assertThat(coordinator.summary(id).cleanup().success()).isTrue();
+      assertThat(collector.get().isAlive()).isFalse();
+      var rows = coordinator.metrics(id);
+      assertThat(rows).isNotEmpty();
+      for (int i = 1; i < rows.size(); i++) {
+        assertThat(rows.get(i).timestamp()).isAfter(rows.get(i - 1).timestamp());
+      }
+    }
+  }
+
   private static RecoveryControlStatus observation(int critical, boolean safe) {
     return new RecoveryControlStatus(false, false, false, 20, null, null,
         critical, safe, "PRE_RECOVERY_OBSERVATION", Map.of());
   }
 
   private final class Fixture {
-    final Clock clock = Clock.systemUTC();
-    final FileExperimentResultStore store = new FileExperimentResultStore(root, clock);
+    final Clock clock;
+    final FileExperimentResultStore store;
     final CruiseControlClient cruise = mock(CruiseControlClient.class);
     final LoadGeneratorClient load = mock(LoadGeneratorClient.class);
     final LabController lab = mock(LabController.class);
@@ -153,7 +195,11 @@ class EarlyTelemetryTest {
         fault: {action: STOP_BROKER, target: broker-2, at: 0s}
         """);
 
-    Fixture() {
+    Fixture() { this(Clock.systemUTC()); }
+
+    Fixture(Clock clock) {
+      this.clock = clock;
+      store = new FileExperimentResultStore(root, clock);
       when(lab.validate(any())).thenReturn(LabValidation.ok());
       when(lab.cleanup()).thenReturn(CleanupResult.ok());
       var running = new LoadGeneratorClient.LoadStatus("RUNNING", "load-1", false, 0, null);
@@ -170,7 +216,10 @@ class EarlyTelemetryTest {
     }
 
     ExperimentCoordinator coordinator() {
-      PrometheusClient monitor = () -> new PrometheusClient.ResourceMetrics(1.0, 2.0, 3.0);
+      return coordinator(() -> new PrometheusClient.ResourceMetrics(1.0, 2.0, 3.0));
+    }
+
+    ExperimentCoordinator coordinator(PrometheusClient monitor) {
       return new ExperimentCoordinator(store, load, cruise, monitor, lab, clock,
           Duration.ofMillis(10), Duration.ofSeconds(2));
     }

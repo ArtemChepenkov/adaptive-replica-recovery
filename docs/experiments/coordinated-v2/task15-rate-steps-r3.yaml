@@ -1,0 +1,62 @@
+schemaVersion: 1
+revision: task15-rate-steps-r3
+declaredOn: '2026-12-03'
+purpose: Technical closed-loop response to a measured resource disturbance; no comparative performance claim.
+case: rate-up-down
+selector: --rate-revision r3
+firstAttemptOutput: results/coordinated-v2/acceptance-2026-12-03/rate-05
+priorAttempt:
+  output: results/coordinated-v2/acceptance-2026-12-03/rate-04
+  retainedOutcome: FAIL
+  failureReason: BOTH_CONFIRMED_DIRECTIONS_REQUIRED
+  observed: One verified rate increase and a measured progress interval; coordinator STOPPED and two resets restored original configs.
+  interpretation: The original high-load phase did not supply a new post-increase SLO violation. Absence of a decrease is not an actuator failure.
+unchanged:
+  controller: Same coordinated rate-only policy and configuration as r2.
+  slo: {produceP99Ms: 2500, maxErrorRate: 0.03}
+  rateBytesPerSecond: {initial: 1048576, min: 1048576, max: 1497965, fallback: 1048576}
+  decreaseFactor: 0.7
+  concurrency: {initial: 2, min: 2, max: 2}
+  fastPeriodSeconds: 2
+  healthyEpochs: 4
+  payloadMiB: 384
+  messageSizeBytes: 32768
+  horizonSeconds: 180
+inputChanges:
+  loadSchedule:
+    - {seconds: 60, requestsPerSecond: 100}
+    - {seconds: 60, requestsPerSecond: 1000}
+    - {seconds: 60, requestsPerSecond: 100}
+  plannedTotalRequests: 72000
+  resources:
+    initialProfile: normal
+    schedule:
+      - {atSeconds: 70, profile: v2-network-only}
+      - {atSeconds: 120, profile: normal}
+  constrainedProfile:
+    file: infrastructure/profiles/v2-network-only.yaml
+    brokers: [broker-4]
+    requestedIngressMbit: 20
+    requestedEgressMbit: 20
+    diskLimits: none
+preconditions:
+  - Calibrate both network directions for at least 60 seconds on the same live containers before the experiment.
+  - Require successful calibration, cleanup and exact profile/host/container admission binding; otherwise do not launch the experiment.
+  - Archive calibration raw files and admission snapshot with SHA256 in case evidence.
+  - Validate scheduled profile admission before starting load; record requested and actual resource action times.
+criteria:
+  requireBothConfirmedRateDirections: true
+  requireIndependentReadbackForEveryConfirmedRateChange: true
+  distinctMeasuredSamplesBefore: 3
+  distinctMeasuredSamplesAfter: 3
+  actualTaskGroupMustMatch: true
+  eachSideMaxSeconds: 15
+  postIntervalMustEntirelyFollowConfirmation: true
+  requireTwoVerifiedLabResetsAndOriginalConfigs: true
+  requireMatchingStoppedCoordinatorAfterResets: true
+  incompleteEvidence: FAIL_OR_UNIDENTIFIABLE_NEVER_PASS
+scope:
+  - The longer first phase allows old fault-time request outcomes to clear before growth; total planned requests remain 72000.
+  - The existing network profile supplies a real external disturbance. No SLO value is fabricated or replaced.
+  - A progress change under varying workload/resources does not identify a causal throughput gain from R; that needs the separate controlled pilot.
+  - Preserve every prior attempt and its original outcome.

@@ -1,0 +1,20 @@
+schemaVersion: 1
+revision: UI_TERMINAL_WAIT_R1
+declaredBeforeNextPhysicalAttempt: true
+purpose: TECHNICAL_ACCEPTANCE_NOT_FINAL_COMPARISON
+preservedAttempt: acceptance-2026-12-20/current-closure-06-kafka402r2
+failure: results_panel_not_visible
+rootCause: async_waitForFunction_returned_false_without_polling_while_runner_cleaning_up
+reproduction:
+  actualBrowser: Edge
+  state: CLEANING_UP
+  oldPredicateResult: false
+  oldPredicateRequests: 1
+  oldPredicateElapsedMs: 17.17
+change: Node_side_API_polling_with_monotonic_deadline_and_explicit_terminal_and_own_id_checks
+terminalStates: [COMPLETED, FAILED, CANCELLED]
+timeoutSecondsUnchanged: 240
+regression:
+  nodeUiAndBrowserPassed: 23
+  includes: [cleaningUpThenCancelled, neverTerminalTimeout, apiFailure, foreignExperimentId]
+unchanged: [controllerPolicy, javaJars, kafkaImageR2, scenarioInputs, dataset, slo, horizon, completePayloadReadGuard, checker]

@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 2,
+  "experimentId": "hand-checkable-partial-timeout",
+  "horizonSeconds": 30.0,
+  "coveredDurationSeconds": 20.0,
+  "missingDurationSeconds": 10.0,
+  "sampleCoverageSeconds": 20.0,
+  "missingSampleSeconds": 10.0,
+  "lifecycleComplete": false,
+  "sloDataComplete": false,
+  "totalDurationSeconds": 60.0,
+  "timeline": {
+    "horizon": "PT30S",
+    "faultConfirmed": {
+      "utc": "2026-11-29T23:59:40Z",
+      "elapsedNanos": 20000000000
+    },
+    "recoveryStarted": {
+      "utc": "2026-11-29T23:59:40Z",
+      "elapsedNanos": 20000000000
+    },
+    "recoveryAccepted": null,
+    "firstObservedActive": null,
+    "recoveryFinished": null,
+    "controlPhasesActivated": null,
+    "measurementStopped": {
+      "utc": "2026-11-29T23:59:20Z",
+      "elapsedNanos": 40000000000
+    },
+    "observedNow": {
+      "utc": "2026-11-29T23:59:00Z",
+      "elapsedNanos": 60000000000
+    }
+  },
+  "aggregation": "TRACE_WINDOWS_NOT_REQUEST_COHORTS",
+  "requestCohortAggregation": "RAW_SOURCE_COHORT",
+  "qualityFlags": [
+    "MISSING_MEASUREMENT_TAIL"
+  ]
+}

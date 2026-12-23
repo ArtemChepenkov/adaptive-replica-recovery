@@ -26,6 +26,15 @@ class ScenarioCatalogTest {
   }
 
   @Test
+  void includesNestedProfilesWithoutFollowingLinkedDirectories() throws Exception {
+    Path nested = Files.createDirectory(root.resolve("coordinated-v2"));
+    Files.writeString(nested.resolve("rate.yaml"), "schemaVersion: 2");
+    Files.createSymbolicLink(root.resolve("alias"), nested);
+    assertThat(new ScenarioCatalog(root).profiles()).extracting(ScenarioCatalog.Profile::name)
+        .containsExactly("coordinated-v2/rate.yaml");
+  }
+
+  @Test
   void absentDirectoryIsAnEmptyCatalogAndFileIsRejected() throws Exception {
     assertThat(new ScenarioCatalog(root.resolve("absent")).profiles()).isEmpty();
     Path file = Files.writeString(root.resolve("file"), "data");

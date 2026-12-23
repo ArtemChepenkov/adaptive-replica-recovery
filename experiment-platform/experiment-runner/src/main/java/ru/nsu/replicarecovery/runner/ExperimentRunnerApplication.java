@@ -24,8 +24,10 @@ public class ExperimentRunnerApplication {
   }
 
   @Bean
-  ExperimentResultStore experimentResultStore(@Value("${runner.results-directory:../results}") String root) {
-    return new FileExperimentResultStore(Path.of(root), Clock.systemUTC());
+  ExperimentResultStore experimentResultStore(@Value("${runner.results-directory:../results}") String root,
+      @Value("${runner.load-results-directory:}") String loadRoot) {
+    return new FileExperimentResultStore(Path.of(root), Clock.systemUTC(),
+        loadRoot.isBlank() ? Path.of(root).resolve("load") : Path.of(loadRoot));
   }
 
   @Bean

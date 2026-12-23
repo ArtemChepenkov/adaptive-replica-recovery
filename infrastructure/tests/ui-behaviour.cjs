@@ -6,11 +6,143 @@ const path = require('node:path');
 const vm = require('node:vm');
 const jsRoot = path.resolve(__dirname, '../../experiment-platform/experiment-runner/src/main/resources/static/js');
 
+test('all shipped UI scripts parse, including the complete results-page flow', () => {
+  for (const file of ['ui.js', 'start-experiment.js', 'active-experiment.js', 'results-experiment.js']) {
+    assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(jsRoot, file), 'utf8'), { filename: file }));
+  }
+});
+
+test('V2 profile selection requires explicit groups and preserves its complete CLI payload', () => {
+  const ui = loadUi();
+  const profile = { schemaVersion: 2, seed: 1, slo: { produceP99Ms: 2500, maxErrorRate: .03 },
+    measurement: { horizon: 'PT2M', cohortDrainTimeout: 'PT30S', noRecoveryControl: false },
+    recovery: { control: { mode: 'COORDINATED', throttle: { initialBytesPerSecond: 1048576 },
+      concurrency: { initial: 2 }, observation: {}, reaction: {}, progress: {} } } };
+  assert.equal(ui.method(profile), 'COORDINATED');
+  assert.equal(ui.method({ ...profile, measurement: { noRecoveryControl: true } }), 'NO_RECOVERY_CONTROL');
+  assert.doesNotThrow(() => ui.validateProfile(profile));
+  assert.throws(() => ui.validateProfile({ ...profile, measurement: null }), /measurement/);
+  const output = ui.withOverrides(profile, { produceP99Ms: '2500', maxErrorRate: '0.03', seed: '1' });
+  assert.equal(JSON.stringify(output), JSON.stringify(profile));
+  assert.deepEqual(output.recovery.control, profile.recovery.control);
+});
+
+test('V2 display preserves requested/applied distinction, signed progress and unknown request outcomes', () => {
+  const ui = loadUi();
+  const values = ui.controlValues({ requested: { rateBytesPerSecond: 2097152, concurrency: 1 }, applied: null,
+    activeMovements: 3, progress: { netBytesPerSecond: -1048576, measured: true } });
+  assert.equal(values.requestedRate, 2);
+  assert.equal(values.appliedRate, null);
+  assert.equal(values.appliedConcurrency, null);
+  assert.equal(values.active, 3);
+  assert.equal(values.progress, -1);
+  assert.equal(ui.requestResults({ requestOutcomes: null }).completionErrorRate, null);
+  const outcomes = ui.requestResults({ requestOutcomes: { available: true,
+    completedInH: { completed: 100, successful: 97, errors: 3, errorRate: .03, successfulRps: 9.7 },
+    plannedInH: { planned: 120, submitted: 115, errors: 4, unknownAfterDrain: 5, notSubmitted: 5, problemOutcomeRate: .075 } } });
+  assert.equal(outcomes.completionErrorRate, .03);
+  assert.equal(outcomes.cohortProblemRate, .075);
+});
+
+test('real V2 start form POST equals exported CLI JSON without adding control defaults', async () => {
+  const profile = { schemaVersion: 2, name: 'form', seed: 3,
+    slo: { produceP99Ms: 100, maxErrorRate: .01 }, measurement: { horizon: '1m' },
+    recovery: { control: { mode: 'COORDINATED', throttle: { initialBytesPerSecond: 1048576 },
+      concurrency: {}, observation: {}, reaction: {}, progress: {} } } };
+  const elements = new Map(), posts = [], blobs = [];
+  function element(id) {
+    if (!elements.has(id)) elements.set(id, { value: '', options: [], disabled: false, textContent: '',
+      addEventListener(event, callback) { this[event] = callback; }, reportValidity: () => true,
+      replaceChildren() { this.options = []; this.value = ''; },
+      appendChild(child) { this.options.push(child); if (!this.value) this.value = child.value; }, click() {} });
+    return elements.get(id);
+  }
+  const context = vm.createContext({ Intl, AbortController, setTimeout() {}, clearTimeout() {},
+    document: { body: { dataset: {} }, getElementById: element, createElement: () => ({ click() {} }) },
+    window: { addEventListener() {}, location: { assign() {} } }, jsyaml: { JSON_SCHEMA: {}, load: JSON.parse },
+    Blob: function (parts) { this.text = parts.join(''); }, URL: { createObjectURL(blob) { blobs.push(blob.text); return 'blob:fixture'; }, revokeObjectURL() {} },
+    fetch: async (url, options) => {
+      let body = [];
+      if (url === '/api/profiles') body = [{ name: 'v2.yaml', yaml: JSON.stringify(profile) }];
+      if (options.method === 'POST') { posts.push(options.body); body = { id: 'accepted' }; }
+      return { ok: true, json: async () => body };
+    }
+  });
+  vm.runInContext(fs.readFileSync(path.join(jsRoot, 'ui.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(jsRoot, 'start-experiment.js'), 'utf8'), context);
+  await new Promise(resolve => setImmediate(resolve));
+  element('export-document').click();
+  await element('experiment-form').submit({ preventDefault() {} });
+  assert.equal(posts.length, 1);
+  assert.deepEqual(JSON.parse(posts[0]), JSON.parse(blobs[0]));
+  assert.deepEqual(JSON.parse(posts[0]), profile);
+});
+
 function loadUi(fetch, extra = {}) {
   const context = vm.createContext({ Intl, setTimeout, clearTimeout, AbortController, fetch, ...extra });
   vm.runInContext(fs.readFileSync(path.join(jsRoot, 'ui.js'), 'utf8'), context);
   return context.RunnerUi;
 }
+
+function renderPage(script, responses, dataset = {}) {
+  const elements = new Map(), charts = new Map(), calls = [];
+  function element(id) {
+    if (!elements.has(id)) elements.set(id, { id, hidden: true, disabled: false, textContent: '', addEventListener() {}, replaceChildren() {} });
+    return elements.get(id);
+  }
+  const context = vm.createContext({ Intl, AbortController,
+    document: { body: { dataset: { experimentId: 'v2-run', ...dataset } }, getElementById: element },
+    window: { addEventListener() {} }, setTimeout() {}, clearTimeout() {},
+    Chart: function (target, config) { this.data = config.data; this.update = () => {}; this.destroy = () => {}; charts.set(target.id, this); },
+    fetch: async url => { calls.push(url); if (!(url in responses)) throw new Error(`unexpected request ${url}`);
+      return { ok: true, json: async () => responses[url] }; }
+  });
+  vm.runInContext(fs.readFileSync(path.join(jsRoot, 'ui.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(jsRoot, script), 'utf8'), context);
+  return { elements, charts, calls };
+}
+
+test('V2 active page uses monotonic samples, keeps unconfirmed limits unknown and shows draining', async () => {
+  const base = '/api/experiments/v2-run';
+  const record = { state: 'RUNNING', spec: { name: 'v2', schemaVersion: 2,
+    measurement: { horizon: 'PT1M', noRecoveryControl: false }, slo: { produceP99Ms: 100, maxErrorRate: .01 },
+    recovery: { control: { mode: 'COORDINATED' } } },
+    timeline: { faultConfirmed: { elapsedNanos: 1000000000 } } };
+  const page = renderPage('active-experiment.js', { [base]: record, [`${base}/events`]: { events: [], decisions: [] },
+    [`${base}/metrics-v2`]: [{ runnerElapsedNanos: 3000000000, sourceAgeNanos: 500000000,
+      row: { timestamp: '1990-01-01T00:00:00Z', produceP99Ms: null, remainingBytes: 1048576 },
+      requested: { rateBytesPerSecond: 2097152, concurrency: 1 }, applied: null, activeMovements: 3,
+      progress: { netBytesPerSecond: -1048576, measured: true }, admissionState: 'DRAINING_TO_LIMIT',
+      phase: 'PROTECTING', actionStatus: 'APPLYING', decisionReason: 'EARLY_PROTECTION', qualityFlags: [] }] }, { schemaVersion: '2' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.elements.get('current-throttle').textContent, 'нет данных');
+  assert.match(page.elements.get('current-progress').textContent, /-1.*измерено/);
+  assert.match(page.elements.get('v2-admission').textContent, /активные завершаются/);
+  assert.deepEqual(Array.from(page.charts.get('throttle-chart').data.datasets[0].data), [null]);
+  assert.deepEqual(Array.from(page.charts.get('throttle-chart').data.datasets[1].data), [2]);
+  assert.match(page.charts.get('latency-chart').data.labels[0], /^2 с$/);
+  assert.ok(page.calls.includes(`${base}/metrics-v2`));
+  assert.ok(!page.calls.includes(`${base}/metrics`));
+});
+
+test('V2 result page does not substitute weighted trace error for unavailable request outcomes', async () => {
+  const base = '/api/experiments/v2-run';
+  const page = renderPage('results-experiment.js', {
+    [base]: { state: 'FAILED', spec: { name: 'partial', schemaVersion: 2, measurement: { noRecoveryControl: true } } },
+    [`${base}/summary`]: { reason: 'PARTIAL', errorRate: .25 },
+    [`${base}/events`]: { events: [] },
+    [`${base}/measurement-summary`]: { horizonSeconds: 60, coveredDurationSeconds: 20, missingDurationSeconds: 40,
+      knownSloSeconds: 10, missingLatencySeconds: 50, violationSeconds: null, latencyAreaMsSeconds: null,
+      requestOutcomes: { available: false, qualityFlags: ['REQUEST_LOG_MISSING'] }, qualityFlags: ['MEASUREMENT_INCOMPLETE'] }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.elements.get('mean-error').textContent, 'нет данных');
+  assert.equal(page.elements.get('cohort-error').textContent, 'нет данных');
+  assert.match(page.elements.get('measurement-coverage').textContent, /40 с/);
+  assert.match(page.elements.get('trace-error').textContent, /25/);
+  assert.equal(page.elements.get('recovery-time').textContent, 'Контроль без восстановления');
+  assert.match(page.elements.get('measurement-flags').textContent, /REQUEST_LOG_MISSING/);
+});
 
 test('UI overrides only SLO inputs and seed; preserves full experiment and does not mutate profile', () => {
   const source = { schemaVersion: 1, seed: 1, slo: { produceP99Ms: 100, maxErrorRate: 0.01, maxViolationTime: '2m' },
