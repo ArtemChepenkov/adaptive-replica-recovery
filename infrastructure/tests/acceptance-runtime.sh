@@ -1,9 +1,25 @@
 #!/usr/bin/env bash
 # Source from the acceptance driver, which owns the EXIT trap.
 
+# A scripted actuator profile belongs only to its fresh, isolated pilot runtime.
+acceptance_pilot_profile() {
+  local root=$1 runtime=$2 requested=$3 profile
+  [[ -n "$requested" ]] || return 0
+  [[ ${ACCEPTANCE_SCHEMA_VERSION:-1} == 2 ]] || { echo 'Pilot requires schema 2.' >&2; return 2; }
+  [[ -f "$requested" && -r "$requested" && ! -L "$requested" ]] || {
+    echo 'Pilot profile must be a readable regular file.' >&2; return 2;
+  }
+  profile=$(realpath -e -- "$requested") || return 2
+  [[ "$runtime" == "$root"/results/* && "$profile" == "$(dirname -- "$runtime")/pilot-actuator.json" ]] || {
+    echo 'Pilot profile must belong to this isolated results directory.' >&2; return 2;
+  }
+  (( $(stat -c '%s' -- "$profile") <= 65536 )) || { echo 'Pilot profile exceeds 64 KiB.' >&2; return 2; }
+  printf '%s\n' "$profile"
+}
+
 start_acceptance_runtime() {
   local root runtime java runner_jar load_jar cc_jar jar_dir broker_base load_port broker port service attempt kafka_image
-  local cc_address load_address prometheus_address
+  local cc_address load_address prometheus_address pilot_profile
   [[ $(uname -s) == Linux ]] || { echo 'Run acceptance inside Linux or WSL.' >&2; return 2; }
   root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
   runtime=$(realpath -m -- "${1:?Expected a new acceptance runtime directory}")
@@ -14,6 +30,7 @@ start_acceptance_runtime() {
     echo 'Choose a fresh acceptance runtime directory under results/.' >&2
     return 2
   }
+  pilot_profile=$(acceptance_pilot_profile "$root" "$runtime" "${TASK16_PILOT_PROFILE:-}") || return 2
   java=${TASK14_JAVA:-java}
   kafka_image=${TASK14_KAFKA_IMAGE:-replica-recovery-kafka:4.0.0}
   [[ "$kafka_image" =~ ^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$ ]] || {
@@ -131,6 +148,14 @@ recovery.control.observation.url=http://slo-proxy:8082/api/load/v2/metrics/curre
 recovery.control.barrier.url=http://slo-proxy:8082/api/load/v2/barriers
 CONFIG
   fi
+  if [[ -n "$pilot_profile" ]]; then
+    cat >> "$runtime/cruisecontrol.properties" <<'CONFIG'
+# Explicit isolated actuator pilot; normal runtimes leave this disabled.
+recovery.control.v2.pilot.enabled=true
+recovery.control.v2.pilot.profile.path=/opt/cruise-control/config/pilot-actuator.json
+CONFIG
+    sha256sum "$pilot_profile" > "$runtime/pilot-profile.sha256"
+  fi
 
   # Only Cruise Control's path goes through this proxy. Runner and the load
   # generator keep exchanging real measurements during the injected outage.
@@ -218,6 +243,9 @@ YAML
     volumes:
       - "$runtime/cruisecontrol.properties:/opt/cruise-control/config/cruisecontrol.properties:ro"
 YAML
+    if [[ -n "$pilot_profile" ]]; then
+      echo "      - \"$pilot_profile:/opt/cruise-control/config/pilot-actuator.json:ro\""
+    fi
     if [[ -n "$cc_jar" ]]; then
       echo "      - \"$jar_dir/cruise-jars:/opt/cruise-control/cruise-control/build/libs:ro\""
     fi

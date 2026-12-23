@@ -258,3 +258,55 @@ def test_legacy_seed_still_sets_six_mib_and_v2_preserve_never_changes_quotas(tmp
     v2 = SeedLab()
     fixture.prepare(v2, topics, tmp_path, quota_mode="preserve")
     assert not v2.quota_calls
+
+
+@pytest.mark.parametrize("payload_mib,mode,quota_rate,expected_timeout", [
+    (192, "none", None, 240),
+    (1536, "none", None, 828),
+    (3072, "none", None, 1596),
+    (192, None, None, 240),
+    (192, "preserve", None, 240),
+    (3072, "explicit", 6 * fixture.MIB, 1596),
+])
+def test_seed_deadline_scales_large_unlimited_pilot_without_applying_quota(
+        tmp_path, monkeypatch, payload_mib, mode, quota_rate, expected_timeout):
+    topics = fixture.topics_for("final-broker-failure", payload_mib)
+
+    class SeedLab:
+        quota_calls = []
+        observed_timeout = None
+
+        def idle(self):
+            return "idle"
+
+        def create(self, *args):
+            pass
+
+        def kafka(self, tool, *args):
+            if tool == "configs":
+                self.quota_calls.append(args)
+            return ""
+
+        def run(self, args, data=None, timeout=90):
+            self.observed_timeout = timeout
+            # A large seed can require more than the historical 240 s even
+            # without a client quota; it is outside the measured horizon.
+            if payload_mib == 3072 and timeout < 600:
+                raise TimeoutError("large preparation cannot finish in 240 seconds")
+            return "seeded"
+
+        def describe(self, placements):
+            return [{"topic": name, "partition": i, "replicas": list(replicas),
+                     "isr": list(replicas), "leader": replicas[0]}
+                    for name, partitions in placements.items() for i, replicas in enumerate(partitions)]
+
+    monkeypatch.setattr(fixture, "verify_brokers", lambda *args: None)
+    monkeypatch.setattr(fixture, "wait_for_placement", lambda lab, placements, preferred: lab.describe(placements))
+    lab = SeedLab()
+    fixture.prepare(lab, topics, tmp_path, quota_mode=mode, quota_rate=quota_rate)
+    assert lab.observed_timeout == expected_timeout
+    if mode is not None:
+        assert not lab.quota_calls
+    receipt = json.loads((tmp_path / "seed-deadlines.json").read_text())
+    assert receipt[topics[0].name]["timeoutSeconds"] == expected_timeout
+    assert receipt[topics[0].name]["scope"] == "PREPARATION_ONLY_NOT_MEASUREMENT_HORIZON"

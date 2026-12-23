@@ -1,0 +1,33 @@
+schemaVersion: 2
+name: coordinated-v2-pilot-dataset-duration
+seed: 20260910
+timeout: 14m
+slo: {produceP99Ms: 2500, maxErrorRate: 0.03, maxViolationTime: 90s, maxViolationAreaMsSeconds: 180000}
+load:
+  mode: CONSTANT
+  clientId: replica-recovery-v2
+  topic: final-recovery
+  targetPartitions: [0, 4, 8]
+  messageSizeBytes: 1024
+  schedule: [{duration: 10m, requestsPerSecond: 20}]
+recovery:
+  riskOrderingEnabled: false
+  requiredCopies: 3
+  requiredDomains: 3
+  control:
+    mode: FIXED
+    throttle: {initialBytesPerSecond: 4194304, minBytesPerSecond: 1048576, maxBytesPerSecond: 4194304}
+    concurrency: {initial: 6, min: 1, max: 6}
+    observation: {}
+    reaction: {}
+    progress: {}
+  execution:
+    operation: REBALANCE
+    goal: ReplicaDistributionGoal
+    excludedTopics: '^(?!final-recovery$).*'
+    concurrentMovements: 6
+    maxClusterMovements: 6
+    stockConcurrencyAdjusterEnabled: false
+measurement: {horizon: 360s, cohortDrainTimeout: 30s, phaseAnchor: RECOVERY_STARTED, noRecoveryControl: false}
+resources: {profile: v2-disk-only}
+fault: {action: STOP_BROKER, target: broker-6, at: 30s}
