@@ -46,5 +46,6 @@
 - [V2 Task 13 — метрики и анализ результатов](v2-task-13-result-analysis.md)
 - [V2 Task 14 — интерфейс и CLI](v2-task-14-ui-and-cli.md)
 - [V2 Task 15 — техническая приёмка](v2-task-15-technical-acceptance.md)
+- [V2 Task 16 — пилот исполнительных механизмов](v2-task-16-actuator-pilot.md)
 
-[Итог Tasks 1–15 на 23 декабря 2026 года](v2-tasks-01-15-status.md). Tasks 16–20 не запускались.
+[Итог Tasks 1–15 на 23 декабря 2026 года](v2-tasks-01-15-status.md). Task 16 завершён: контроль, R/C и длительность прошли пилот; Tasks 17–20 не запускались.

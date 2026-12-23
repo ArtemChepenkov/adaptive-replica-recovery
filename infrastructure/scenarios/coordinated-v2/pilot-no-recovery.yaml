@@ -1,0 +1,36 @@
+schemaVersion: 2
+name: coordinated-v2-pilot-no-recovery
+seed: 20260910
+timeout: 8m
+slo: {produceP99Ms: 2500, maxErrorRate: 0.03, maxViolationTime: 90s, maxViolationAreaMsSeconds: 180000}
+load:
+  mode: STEP
+  clientId: replica-recovery-v2
+  topic: final-recovery
+  targetPartitions: [0, 4, 8]
+  messageSizeBytes: 1024
+  schedule:
+    - {duration: 60s, requestsPerSecond: 20}
+    - {duration: 60s, requestsPerSecond: 50}
+    - {duration: 60s, requestsPerSecond: 20}
+recovery:
+  riskOrderingEnabled: false
+  requiredCopies: 3
+  requiredDomains: 3
+  control:
+    mode: FIXED
+    throttle: {}
+    concurrency: {}
+    observation: {}
+    reaction: {}
+    progress: {}
+  execution:
+    operation: REBALANCE
+    goal: ReplicaDistributionGoal
+    excludedTopics: '^(?!final-recovery$).*'
+    concurrentMovements: 6
+    maxClusterMovements: 6
+    stockConcurrencyAdjusterEnabled: false
+measurement: {horizon: 180s, cohortDrainTimeout: 30s, phaseAnchor: RECOVERY_STARTED, noRecoveryControl: true}
+resources: {profile: normal}
+fault: {action: STOP_BROKER, target: broker-6, at: 30s}

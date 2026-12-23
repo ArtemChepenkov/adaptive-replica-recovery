@@ -7,6 +7,8 @@ evidence directory, and the named task14 lab's owned workspace/results Compose
 override/project.txt. Run cleanup-lab.sh before tearing down that lab to restore
 owned quotas. --verify uses the original arguments and never rewrites fixture.json.
 Live-write targets are a declared plan, not verified generator partition routing.
+V2 --client-quota none seed deadlines scale with payload; this is a preparation allowance,
+not an applied quota or a change to the experiment's measurement horizon.
 """
 
 import argparse
@@ -266,9 +268,19 @@ def prepare(lab, topics, evidence, quota_mode=None, client_id="replica-recovery-
     quota = ("--entity-type", "clients", "--entity-default")
     if quota_mode is None and new_topics and "producer_byte_rate=" in lab.kafka("configs", "--describe", *quota):
         lab.kafka("configs", "--alter", *quota, "--delete-config", "producer_byte_rate")
+    seed_deadlines = {}
     try:
         for topic in new_topics:
             lab.create(topic.name, topic.initial, "--config", "min.insync.replicas=1")
+            sizing_rate = quota_rate if quota_rate is not None and quota_rate > 0 else \
+                6 * MIB if quota_mode == "none" else None
+            seed_timeout = max(240, math.ceil(topic.records * RECORD_BYTES / sizing_rate) * 3 + 60) \
+                if sizing_rate is not None else 240
+            seed_deadlines[topic.name] = dict(scope="PREPARATION_ONLY_NOT_MEASUREMENT_HORIZON",
+                payloadBytes=topic.records * RECORD_BYTES, timeoutSeconds=seed_timeout,
+                deadlineSizingRateBytesPerSecond=sizing_rate, clientQuotaMode=quota_mode,
+                interpretation="Deadline sizing does not configure a client rate limit")
+            save(evidence / "seed-deadlines.json", seed_deadlines)
             output = lab.run([
                 "/opt/kafka/bin/kafka-producer-perf-test.sh", "--topic", topic.name,
                 "--num-records", str(topic.records), "--record-size", str(RECORD_BYTES), "--throughput", "-1",
@@ -277,8 +289,7 @@ def prepare(lab, topics, evidence, quota_mode=None, client_id="replica-recovery-
                 *([f"{key}={str(value).lower() if isinstance(value, bool) else value}"
                    for key, value in seed_properties(client_id).items() if key not in {"acks", "partitioner.class"}]
                   if quota_mode is not None else []),
-            ], timeout=max(240, math.ceil(topic.records * RECORD_BYTES / quota_rate) * 3 + 60)
-                if quota_rate is not None and quota_rate > 0 else 240)
+            ], timeout=seed_timeout)
             (evidence / f"seed-{topic.name}.log").write_text(output, encoding="utf-8")
     finally:
         if quota_mode is None:
