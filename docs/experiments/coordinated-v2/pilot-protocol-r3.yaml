@@ -1,0 +1,45 @@
+schemaVersion: 1
+revision: task16-r3
+scope: ACTUATOR_PILOT_NOT_ADAPTIVE_EFFICACY
+status: INDEPENDENT_PILOT_NOT_FINAL_PARAMETER_FREEZE
+stepHoldSeconds: 30
+rateStepsMiBps: [1, 2, 4, 1]
+concurrencySteps: [1, 2, 3, 1]
+fixedConcurrencyForRate: 2
+fixedRateMiBpsForConcurrency: 1
+effect:
+  relativeTolerance: 0.20
+  consecutiveSamples: 2
+  maxSampleGapSeconds: 2
+  minBaselineSamples: 3
+  progressWindowSeconds: 4
+  progressSampleSeconds: 1
+duration:
+  maximumObservationGapSeconds: 6
+controlQuality:
+  coverageMinRatio: 0.95
+  maxUnknownGapSeconds: 6
+  minHealthyInteriorSeconds: 30
+  unknownAfterDrainMax: 0
+  maxSchedulingBacklogRequests: 1
+  maxConsecutiveBacklogSnapshots: 1
+resourceBudget:
+  replicationFactor: 3
+  replicaOverheadRatio: 0.15
+  readbackReserveRatio: 1.0
+  logReserveGiB: 1
+  freeReserveGiB: 3
+cases:
+  no-recovery: {payloadMiB: 192, scenario: pilot-no-recovery.yaml, resourceProfile: normal}
+  r-step: {payloadMiB: 1536, scenario: pilot-r-step.yaml, resourceProfile: normal}
+  c-step: {payloadMiB: 768, scenario: pilot-c-step.yaml, resourceProfile: normal}
+  dataset-duration: {payloadMiB: 1024, scenario: pilot-dataset-duration.yaml, resourceProfile: v2-disk-only, minimumCopySeconds: 180}
+interpretation:
+  clocks: CC stages use CC monotonic elapsed; collector queries use their own monotonic clock. No subtraction across clocks.
+  command: A CONFIRMED command is not a physical effect. Effects require original independent observations.
+  hold: Each step lasts at least 30 seconds after confirmation; a two-second decision period is not a Kafka reaction guarantee.
+  concurrency: Decreasing C does not cancel active movements. A may exceed C during natural draining.
+  noRecoveryAnchor: RECOVERY_STARTED is the existing schema value; control phases activate after fault confirmation without starting recovery.
+  duration: Fresh bounded-gap observations of an active Executor operation through at least 180 seconds, together with nonzero actual data movement, can establish a lower bound. This is not a claim of continuous physical I/O between observations or an exact completion time.
+  failures: Keep every attempt and Runner outcome. Missing effect, unfinished steps or exhausted data are not successful calibration.
+  revision: Change parameters only in a newly named protocol revision before its physical attempt.

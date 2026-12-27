@@ -408,6 +408,7 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--origin', type=int, required=True)
     parser.add_argument('--clock-id', required=True)
+    parser.add_argument('--max-output-mib', type=int, choices=(32, 128), default=32)
     args = parser.parse_args(argv)
     if os.name != 'posix' or not args.cc_url.startswith('http://127.0.0.1:') or args.origin < 0:
         parser.error('Linux and an owned loopback CC endpoint required')
@@ -429,7 +430,8 @@ def main(argv=None):
     worker = None
     summary = {'schemaVersion': 1, 'provenance': PROVENANCE, 'observerClockId': args.clock_id,
         'targetPeriodNanos': 250_000_000, 'samples': 0, 'validSamples': 0, 'sampleErrors': 0,
-        'startedElapsedNanos': elapsed(), 'helperClosed': False, 'failure': None}
+        'startedElapsedNanos': elapsed(), 'helperClosed': False, 'failure': None,
+        'maxOutputBytes': args.max_output_mib*1024*1024}
     code = 1
     try:
         with (output/'observer-helper.log').open('xb') as errors, (output/RAW_FILE).open('x') as raw:
@@ -476,7 +478,7 @@ def main(argv=None):
                 if done():
                     break
                 line = json.dumps(row, separators=(',', ':'))+'\n'
-                if summary['samples'] >= 8000 or raw.tell()+len(line.encode()) > 32*1024*1024:
+                if summary['samples'] >= 8000 or raw.tell()+len(line.encode()) > summary['maxOutputBytes']:
                     raise ValueError('independent observer output bound exceeded')
                 raw.write(line)
                 raw.flush()

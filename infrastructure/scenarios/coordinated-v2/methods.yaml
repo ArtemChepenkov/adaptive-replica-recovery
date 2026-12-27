@@ -1,0 +1,26 @@
+schemaVersion: 1
+settingsRevision: task17-r5
+hardGlobalMax: 6
+perBrokerMax: 6
+riskOrderingEnabled: false
+rateBoundsMiBps: {min: 1, max: 4}
+sharedControl:
+  throttle: {initialBytesPerSecond: 1048576, minBytesPerSecond: 1048576, maxBytesPerSecond: 4194304, fallbackBytesPerSecond: 1048576, additiveStepBytesPerSecond: 1048576, startupMultiplier: 2.0, decreaseFactor: 0.7, maxIncreaseStepBytesPerSecond: 2097152, maxDecreaseStepBytesPerSecond: 2097152}
+  concurrency: {initial: 2, min: 1, max: 6, step: 1, period: PT15S, probeWindow: PT15S, minProgressSamples: 3, minGainRatio: 0.1, maxOfferedRpsChangeRatio: 0.2, saturationRatio: 0.9, saturationSamples: 2}
+  observation: {fastPeriod: PT2S, epoch: PT2S, sloWindow: PT15S, minSuccessfulSamples: 100, minEpochSamples: 20, maxSnapshotAge: PT6S, maxRetainedEpochs: 64, maxRetainedBarriers: 8}
+  reaction: {healthyRatio: 0.85, healthyEpochs: 2, shortEwma: PT4S, longEwma: PT20S, trendRatio: 1.25, trendEpochs: 2, earlyErrorCount: 3, minErrorEpochCompletions: 20, newlyOverdueCount: 3, settleTime: PT4S, minIncreaseInterval: PT4S, startupEnabled: true, earlySignalsEnabled: true}
+  progress: {minBytesPerSecond: 1048576, stalledFor: PT20S}
+legacyOverrides:
+  throttle: {additiveStepBytesPerSecond: 1048576, maxIncreaseStepBytesPerSecond: 2097152, maxDecreaseStepBytesPerSecond: 2097152}
+  observation: {fastPeriod: PT10S, sloWindow: PT15S, maxSnapshotAge: PT30S}
+  reaction: {settleTime: PT20S, minIncreaseInterval: PT20S}
+  # V2 normalization maps stalledFor / fastPeriod to the legacy window counter.
+  # 100s / 10s preserves the actual historical noProgressWindows=10.
+  progress: {stalledFor: PT100S}
+methods:
+  - {id: fixed-low, mode: FIXED, rate: low, concurrency: selected, stockAdjuster: false}
+  - {id: fixed-pilot, mode: FIXED, rate: selected, concurrency: selected, stockAdjuster: false}
+  - {id: stock, mode: STOCK, rate: selected, concurrency: stock, stockAdjuster: true}
+  - {id: legacy, mode: LEGACY_AIMD, rate: low, concurrency: legacy, stockAdjuster: false}
+  - {id: rate-only, mode: COORDINATED_RATE_ONLY, rate: low, concurrency: selected, stockAdjuster: false}
+  - {id: coordinated, mode: COORDINATED, rate: low, concurrency: adaptive, stockAdjuster: false}

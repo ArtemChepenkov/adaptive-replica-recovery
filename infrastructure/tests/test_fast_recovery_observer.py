@@ -15,6 +15,19 @@ def observer():
     return module
 
 
+@pytest.mark.parametrize('bad', ['0', '-1', '64', '129', '1.5', 'True', ''])
+def test_output_budget_cli_rejects_undeclared_or_malformed_choices(observer, bad, capsys, tmp_path):
+    arguments = ['--cc-url', 'http://127.0.0.1:1/recovery_control', '--bootstrap', 'FAKE_KAFKA',
+                 '--java', 'fake-java', '--classpath', 'fake-libs', '--output', str(tmp_path),
+                 '--origin', '0', '--clock-id', 'fake:collector', '--max-output-mib', bad]
+    with pytest.raises(SystemExit) as exited:
+        observer.main(arguments)
+    assert exited.value.code == 2
+    error = capsys.readouterr().err
+    assert '--max-output-mib' in error
+    assert 'invalid choice' in error or 'invalid int value' in error
+
+
 def control(generation=1, rate=1000):
     return {'coordinatedControl': {'schemaVersion': 2, 'executionId': 'execution', 'phase': 'OBSERVING',
         'applied': {'rateBytesPerSecond': rate, 'concurrency': 1}, 'activeMovements': 1,

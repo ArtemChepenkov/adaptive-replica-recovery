@@ -448,7 +448,7 @@ def _classification_spans(rows, start, end, slo, age):
     return merged
 
 
-def source_quality(source_rows, markers, spec, quality, request_analysis):
+def source_quality(source_rows, markers, spec, quality, request_analysis, *, archive_snapshots=None, evaluation_bounds=None):
     """Retrospective source-clock SLO trace; never turn missing coverage into zero."""
     by_kind = {}
     for row in markers:
@@ -464,6 +464,15 @@ def source_quality(source_rows, markers, spec, quality, request_analysis):
     if any((m['loadSessionId'], m['sourceInstanceId']) != identity for m in by_kind.values()):
         raise ValueError('source marker instance/session changed')
     start, end = start_marker['sourceElapsedNanos']/NANOS, end_marker['sourceElapsedNanos']/NANOS
+    available_end=end
+    if evaluation_bounds is not None:
+        left=_integer(evaluation_bounds['startElapsedNanos'],'evaluation start')/NANOS
+        right=_integer(evaluation_bounds['endElapsedNanos'],'evaluation end')/NANOS
+        if left!=start or not start<right<=end:
+            raise ValueError('evaluation bounds must start at original H_START and remain within original H_END')
+        available_end=right
+        end=_integer(evaluation_bounds.get('targetEndElapsedNanos',evaluation_bounds['endElapsedNanos']),'target evaluation end')/NANOS
+        if end<available_end:raise ValueError('target H cannot end before available H')
     if end <= start:
         raise ValueError('source horizon must be positive')
     settings = spec['recovery']['control']['observation']
@@ -474,8 +483,25 @@ def source_quality(source_rows, markers, spec, quality, request_analysis):
     excessive_backlog, rates_missing = False, False
     max_backlog, tolerated_backlog = None, 0
     unavailable, unavailable_spans, pending_http, last_source_elapsed = [], [], False, None
-    for frame in _frames(source_rows):
-        body = frame['body']
+    collector=_frames(source_rows)
+    if archive_snapshots is None:
+        publications=((frame,frame['body']) for frame in collector)
+    else:
+        archive={};previous_time=-1
+        for expected,body in enumerate(archive_snapshots):
+            if not isinstance(body,dict) or body.get('schemaVersion')!=2 \
+                    or (body.get('loadSessionId'),body.get('sourceInstanceId'))!=identity \
+                    or type(body.get('snapshotSequence')) is not int or body['snapshotSequence']!=expected \
+                    or type(body.get('sourceElapsedNanos')) is not int or body['sourceElapsedNanos']<=previous_time:
+                raise ValueError('complete contiguous same-source publication archive required')
+            previous_time=body['sourceElapsedNanos'];archive[expected]=body
+        if not archive:raise ValueError('source publication archive is empty')
+        for frame in collector:
+            body=frame['body']
+            if isinstance(body,dict) and body.get('schemaVersion')==2 and body!=archive.get(body.get('snapshotSequence')):
+                raise ValueError('collector source body differs from original publication archive')
+        publications=((None,body) for body in archive.values())
+    for frame,body in publications:
         if body is None:
             unavailable.append(dict(observerStartElapsedNanos=frame.get('observerStartElapsedNanos'),
                                     observerElapsedNanos=frame['observerElapsedNanos'],clockDomain='COLLECTOR'))
@@ -497,7 +523,7 @@ def source_quality(source_rows, markers, spec, quality, request_analysis):
         if pending_http and last_source_elapsed is not None:
             unavailable_spans.append(dict(startSourceSeconds=last_source_elapsed,endSourceSeconds=elapsed))
         pending_http, last_source_elapsed = False, elapsed
-        if not start <= elapsed <= end:
+        if not start <= elapsed <= available_end:
             continue
         control_hashes.add(body.get('controlHash'))
         slo = body.get('slo') or {}
@@ -536,6 +562,7 @@ def source_quality(source_rows, markers, spec, quality, request_analysis):
     if pending_http and last_source_elapsed is not None and last_source_elapsed < end:
         unavailable_spans.append(dict(startSourceSeconds=last_source_elapsed,endSourceSeconds=end))
     for row in rows:
+        if available_end<end:row['valid_until_s']=min(row.get('valid_until_s',end),available_end)
         for unavailable_span in unavailable_spans:
             if unavailable_span['startSourceSeconds'] <= row['elapsed_s'] < unavailable_span['endSourceSeconds']:
                 row['valid_until_s'] = row['elapsed_s']
@@ -583,8 +610,10 @@ def source_quality(source_rows, markers, spec, quality, request_analysis):
               'CONTROL_OBSERVED_HEALTHY' if trace['complete'] else 'CONTROL_HEALTHY_ON_OBSERVED_COVERAGE')
     return dict(status=status, admittedForActuatorPilot=not bad and not reasons,
         fullHSloSatisfied=False if bad else True if not reasons and trace['complete'] else None,
-        horizonScope='SOURCE_MARKER_H_COMPLETION_WINDOW_TRACE_WITH_TRANSPORT_BOUNDARY_UNCERTAINTY',
+        horizonScope='RETROSPECTIVE_PUBLISHED_SOURCE_ARCHIVE_COMMON_H' if archive_snapshots is not None
+            else 'SOURCE_MARKER_H_COMPLETION_WINDOW_TRACE_WITH_TRANSPORT_BOUNDARY_UNCERTAINTY',
         clockDomain=f'source:{identity[0]}/{identity[1]}', sourceHorizonSeconds=end-start,
+        availableSourceHorizonSeconds=available_end-start,
         reasons=reasons, trace=rows, integration=trace, unknownIntervals=unknown,
         maximumUnknownGapSeconds=maximum_unknown, phases=phases,
         scheduling=dict(maximumObservedBacklogRequests=max_backlog, toleratedBacklogSnapshots=tolerated_backlog,

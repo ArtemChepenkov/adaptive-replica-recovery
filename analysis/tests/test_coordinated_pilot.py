@@ -274,6 +274,89 @@ def test_control_quality_preserves_partial_coverage_and_source_phase_clock():
     assert result['clockDomain']=='source:load/source'
 
 
+def archive_source_fixture():
+    rows,markers,spec,requests=source_fixture()
+    for row in rows:row['body']['snapshotSequence']-=1
+    archive=[row['body'] for row in rows]
+    return rows,archive,markers,spec,requests
+
+
+def test_published_archive_recovers_retrospective_coverage_without_erasing_collector_gap():
+    rows,archive,markers,spec,requests=archive_source_fixture();sparse=rows[::10]
+    quality=pilot_protocol()['controlQuality']
+    online=source_quality(sparse,markers,spec,quality,requests)
+    retrospective=source_quality(sparse,markers,spec,quality,requests,archive_snapshots=archive,
+        evaluation_bounds={'startElapsedNanos':0,'endElapsedNanos':180*10**9})
+    assert online['integration']['missing_seconds']>0
+    assert retrospective['integration']['missing_seconds']==0
+    assert retrospective['horizonScope']=='RETROSPECTIVE_PUBLISHED_SOURCE_ARCHIVE_COMMON_H'
+    assert retrospective['httpUnavailableSourceBrackets']==[]
+
+
+@pytest.mark.parametrize('bad',['missing','foreign','collector-mismatch','regress','duplicate'])
+def test_archive_replay_requires_contiguous_owned_unmodified_publications(bad):
+    import copy
+    rows,archive,markers,spec,requests=archive_source_fixture();archive=copy.deepcopy(archive)
+    if bad=='missing':archive.pop(20)
+    elif bad=='foreign':archive[20]['sourceInstanceId']='foreign'
+    elif bad=='collector-mismatch':archive[20]['slo']['p99Ms']=20
+    elif bad=='regress':archive[20]['sourceElapsedNanos']=archive[19]['sourceElapsedNanos']
+    else:archive.insert(20,archive[20])
+    with pytest.raises(ValueError):source_quality(rows,markers,spec,pilot_protocol()['controlQuality'],requests,archive_snapshots=archive)
+
+
+@pytest.mark.parametrize('flag',['LATE_OBSERVATIONS','OBSERVATION_BUFFER_OVERFLOW'])
+def test_retrospective_archive_preserves_online_quality_flags(flag):
+    rows,archive,markers,spec,requests=archive_source_fixture();archive[20]['qualityFlags']=[flag]
+    result=source_quality(rows,markers,spec,pilot_protocol()['controlQuality'],requests,archive_snapshots=archive)
+    assert result['integration']['missing_seconds']==2
+    assert result['fullHSloSatisfied'] is None
+
+
+def test_retrospective_slo_uses_common_declared_bounds_and_retains_real_breach():
+    rows,archive,markers,spec,requests=archive_source_fixture();archive[20]['slo']['p99Ms']=3000
+    result=source_quality(rows,markers,spec,pilot_protocol()['controlQuality'],requests,archive_snapshots=archive,
+        evaluation_bounds={'startElapsedNanos':0,'endElapsedNanos':120*10**9})
+    assert result['sourceHorizonSeconds']==120
+    assert result['integration']['observed_seconds']==120
+    assert result['integration']['violation_seconds']==2
+    assert result['integration']['latency_area_ms_s']==1000
+    assert result['fullHSloSatisfied'] is False
+
+
+@pytest.mark.parametrize('tail_seconds,accepted',[(.013,True),(7,False)])
+def test_common_h_keeps_unknown_clipped_tail_and_original_coverage_thresholds(tail_seconds,accepted):
+    rows,archive,markers,spec,requests=archive_source_fixture()
+    result=source_quality(rows,markers,spec,pilot_protocol()['controlQuality'],requests,archive_snapshots=archive,
+        evaluation_bounds={'startElapsedNanos':0,'endElapsedNanos':int((180-tail_seconds)*10**9),
+                           'targetEndElapsedNanos':180*10**9})
+    assert result['sourceHorizonSeconds']==180
+    assert result['availableSourceHorizonSeconds']==pytest.approx(180-tail_seconds)
+    assert result['integration']['missing_seconds']==pytest.approx(tail_seconds)
+    assert result['maximumUnknownGapSeconds']==pytest.approx(tail_seconds)
+    assert result['admittedForActuatorPilot'] is accepted
+    assert result['fullHSloSatisfied'] is None
+
+
+def test_clipped_tail_merges_with_preexisting_unknown_without_inventing_healthy_data():
+    rows,archive,markers,spec,requests=archive_source_fixture();archive[86]['qualityFlags']=['LATE_OBSERVATIONS']
+    result=source_quality(rows,markers,spec,pilot_protocol()['controlQuality'],requests,archive_snapshots=archive,
+        evaluation_bounds={'startElapsedNanos':0,'endElapsedNanos':173*10**9,'targetEndElapsedNanos':180*10**9})
+    assert result['unknownIntervals'][-1]=={'start':172,'end':180,'state':'UNKNOWN'}
+    assert result['maximumUnknownGapSeconds']==8
+
+
+def test_runner_deadline_proof_does_not_turn_source_slo_tail_into_observed_data():
+    rows,archive,markers,spec,requests=archive_source_fixture()
+    evaluation={'startElapsedNanos':0,'endElapsedNanos':179_987_000_000,'targetEndElapsedNanos':180_000_000_000,
+                'fullDeclaredHorizonAvailable':False}
+    result=source_quality(rows,markers,spec,pilot_protocol()['controlQuality'],requests,
+        archive_snapshots=archive,evaluation_bounds=evaluation)
+    assert result['integration']['missing_seconds']==pytest.approx(.013)
+    assert result['fullHSloSatisfied'] is None
+    assert result['unknownIntervals'][-1]['state']=='UNKNOWN'
+
+
 def test_long_unknown_control_gap_or_actual_violation_does_not_pass():
     rows,markers,spec,requests=source_fixture()
     quality=pilot_protocol()['controlQuality']

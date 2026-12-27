@@ -1,0 +1,60 @@
+schemaVersion: 1
+revision: task16-r4
+scope: ACTUATOR_PILOT_NOT_ADAPTIVE_EFFICACY
+status: INDEPENDENT_PILOT_NOT_FINAL_PARAMETER_FREEZE
+stepHoldSeconds: 30
+rateStepsMiBps: [1, 2, 4, 1]
+concurrencySteps: [1, 2, 3, 1]
+fixedConcurrencyForRate: 2
+fixedRateMiBpsForConcurrency: 1
+effect:
+  relativeTolerance: 0.20
+  consecutiveSamples: 2
+  maxSampleGapSeconds: 2
+  minBaselineSamples: 3
+  progressWindowSeconds: 12
+  progressSampleSeconds: 1
+duration:
+  maximumObservationGapSeconds: 6
+controlQuality:
+  coverageMinRatio: 0.95
+  maxUnknownGapSeconds: 6
+  minHealthyInteriorSeconds: 30
+  unknownAfterDrainMax: 0
+  maxSchedulingBacklogRequests: 1
+  maxConsecutiveBacklogSnapshots: 1
+resourceBudget:
+  replicationFactor: 3
+  replicaOverheadRatio: 0.15
+  readbackReserveRatio: 1.0
+  logReserveGiB: 1
+  freeReserveGiB: 3
+cases:
+  no-recovery: {payloadMiB: 192, scenario: pilot-no-recovery.yaml, resourceProfile: normal}
+  r-step: {payloadMiB: 3072, scenario: pilot-r-step.yaml, resourceProfile: normal}
+  c-step: {payloadMiB: 768, scenario: pilot-c-step.yaml, resourceProfile: normal}
+  dataset-duration: {payloadMiB: 1536, scenario: pilot-dataset-duration.yaml, resourceProfile: v2-disk-only, minimumCopySeconds: 180}
+interpretation:
+  clocks: CC stages use CC monotonic elapsed; collector queries use their own monotonic clock. No subtraction across clocks.
+  command: A CONFIRMED command is not a physical effect. Effects require original independent observations.
+  hold: Each step lasts at least 30 seconds after confirmation; a two-second decision period is not a Kafka reaction guarantee.
+  concurrency: Decreasing C does not cancel active movements. A may exceed C during natural draining.
+  noRecoveryAnchor: RECOVERY_STARTED is the existing schema value; control phases activate after fault confirmation without starting recovery.
+  duration: Fresh bounded-gap observations of an active Executor operation through at least 180 seconds, together with nonzero actual data movement, can establish a lower bound. This is not a claim of continuous physical I/O between observations or an exact completion time.
+  failures: Keep every attempt and Runner outcome. Missing effect, unfinished steps or exhausted data are not successful calibration.
+  revision: Change parameters only in a newly named protocol revision before its physical attempt.
+provenance:
+  previousRevision: task16-r3
+  officialKafkaQuotaDocumentation: https://kafka.apache.org/40/configuration/broker-configs/
+  quotaDefaults: {replication.quota.window.num: 11, replication.quota.window.size.seconds: 1}
+  quotaTemplate: infrastructure/kafka/server.properties.template
+  quotaConfiguration: No quota-window overrides are configured in the broker template; the defaults are not changed by this revision.
+  controlRaw: results/coordinated-v2/task16-pilot-2026-12-23/no-recovery-r3-03
+  controlAnalysis: results/coordinated-v2/task16-pilot-2026-12-23/analysis/no-recovery-r3-03-r2
+  rateRaw: results/coordinated-v2/task16-pilot-2026-12-23/r-step-r3-02
+  rateAnalysis: results/coordinated-v2/task16-pilot-2026-12-23/analysis/r-step-r3-02
+  rateObservation: The r3 attempt identified the 1-to-2 step only; after the 4 MiB/s command the unchanged cohort had about seven seconds of progress observations before changing. Four-second estimates oscillated in bursts. The quota-window causal explanation remains a hypothesis, not a measured cause.
+  progressWindowRationale: A 12-second rolling progress window spans the documented quota sampling scale; this changes the measurement estimator, not the two-second sample-gap bound, tolerance, consecutive-sample requirement, controller, or quota configuration.
+  ratePayloadRationale: 3072 MiB over 12 partitions gives 256 MiB per partition to extend the unchanged task cohort through the four-step course; physical duration and usable data must still be verified.
+  durationPayloadRationale: The r3 proposal sends six replicas to each of brokers 3 and 4; 1536 MiB replaces the potentially insufficient 1024 MiB hypothesis, while the actual 180-second active-work lower bound remains mandatory.
+  preparation: Payload-scaled producer preparation deadlines are handled separately; experiment horizons, load durations and SLO thresholds are unchanged.

@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SOURCE = Path(__file__).with_name('fast_recovery_observer.py')
@@ -128,7 +129,7 @@ class FastObserverLifecycleTest(unittest.TestCase):
                 self.assertIsNotNone(worker.process.poll(), 'Poisoned helper must be reaped after close')
                 self.assertEqual(len((self.base/'requests.jsonl').read_text().splitlines()), 1)
 
-    def cli(self, mode, statuses=None):
+    def cli(self, mode, statuses=None, max_output_mib=None):
         (self.base/'mode').write_text(mode)
         replies = iter(statuses or [])
         class Handler(BaseHTTPRequestHandler):
@@ -150,13 +151,55 @@ class FastObserverLifecycleTest(unittest.TestCase):
         self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(timeout=2)))
         output = self.base/'output'
         output.mkdir()
-        process = subprocess.Popen([sys.executable, str(SOURCE), '--cc-url',
+        command = [sys.executable, str(SOURCE), '--cc-url',
             f'http://127.0.0.1:{server.server_port}/recovery_control', '--bootstrap', 'FAKE_KAFKA',
             '--java', str(self.helper), '--classpath', 'FAKE_CLASSPATH', '--output', str(output),
-            '--origin', str(time.monotonic_ns()), '--clock-id', 'owned:collector'],
+            '--origin', str(time.monotonic_ns()), '--clock-id', 'owned:collector']
+        if max_output_mib is not None:
+            command.extend(['--max-output-mib', str(max_output_mib)])
+        process = subprocess.Popen(command,
             stdout=self.errors, stderr=self.errors)
         self.addCleanup(lambda: self.reap(process))
         return process, output
+
+    def test_default_output_budget_stays_32_mib_and_still_closes_helper(self):
+        document = control()
+        document['paddingForOutputBudgetTest'] = 'x' * 700000
+        with patch(__name__ + '.control', return_value=document):
+            process, output = self.cli('normal')
+            self.assertNotEqual(process.wait(timeout=25), 0)
+        summary = json.loads((output/'observer-summary.json').read_text())
+        self.assertEqual(summary['maxOutputBytes'], 32*1024*1024)
+        self.assertIn('output bound exceeded', summary['failure'])
+        self.assertFalse(summary['passed'])
+        self.assertTrue(summary['helperClosed'])
+        self.assertLessEqual((output/observer.RAW_FILE).stat().st_size, 32*1024*1024)
+        self.assertGreater((output/observer.RAW_FILE).stat().st_size, 30*1024*1024)
+        self.assert_helper_gone()
+
+    def test_declared_128_mib_budget_can_cross_32_mib_then_stop_cleanly(self):
+        document = control()
+        document['paddingForOutputBudgetTest'] = 'x' * 700000
+        with patch(__name__ + '.control', return_value=document):
+            process, output = self.cli('normal', max_output_mib=128)
+            deadline = time.monotonic()+25
+            while time.monotonic() < deadline:
+                self.assertIsNone(process.poll(), 'Declared budget must allow more than 32 MiB')
+                path = output/observer.RAW_FILE
+                if path.exists() and path.stat().st_size > 32*1024*1024:
+                    break
+                time.sleep(.02)
+            else:
+                self.fail('No observation output beyond the legacy budget')
+            (output/'observer.stop').touch()
+            self.assertEqual(process.wait(timeout=6), 0)
+        summary = json.loads((output/'observer-summary.json').read_text())
+        self.assertEqual(summary['maxOutputBytes'], 128*1024*1024)
+        self.assertTrue(summary['passed'])
+        self.assertTrue(summary['helperClosed'])
+        self.assertLessEqual((output/observer.RAW_FILE).stat().st_size, 128*1024*1024)
+        self.assertEqual(summary['targetPeriodNanos'], 250000000)
+        self.assert_helper_gone()
 
     def test_helper_ready_is_insufficient_without_complete_six_broker_warmup(self):
         process, output = self.cli('incomplete')
