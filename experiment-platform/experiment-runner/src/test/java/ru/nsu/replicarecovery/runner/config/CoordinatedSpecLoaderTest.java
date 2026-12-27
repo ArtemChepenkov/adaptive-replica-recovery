@@ -120,6 +120,52 @@ class CoordinatedSpecLoaderTest {
         .isBetween(recovery.minThrottleMiBps(), recovery.maxThrottleMiBps());
   }
 
+  @Test void legacyHistoricalProfileRetainsItsProgressFloorAndRoundTrips() throws Exception {
+    var input = historicalLegacyYaml();
+    var spec = loader.load(input);
+    var recovery = spec.recovery();
+    assertThat(recovery.additiveStepMiBps()).isEqualTo(1);
+    assertThat(recovery.maxChangeMiBps()).isEqualTo(2);
+    assertThat(recovery.metricsWindow()).isEqualTo(Duration.ofSeconds(15));
+    assertThat(recovery.controlInterval()).isEqualTo(Duration.ofSeconds(10));
+    assertThat(recovery.cooldown()).isEqualTo(Duration.ofSeconds(20));
+    assertThat(recovery.progressFloorMiBps()).isEqualTo(1);
+    assertThat(recovery.minProgressMiBps()).isEqualTo(1);
+    assertThat(recovery.noProgressWindows()).isEqualTo(10);
+    var json = new ObjectMapper().findAndRegisterModules()
+        .disable(SerializationFeature.WRITE_DURATIONS_AS_TIMESTAMPS);
+    assertThat(loader.load(json.writeValueAsString(spec))).isEqualTo(spec);
+    assertThat(loader.load(input.replace("riskOrderingEnabled: false",
+        "riskOrderingEnabled: false\n  progressFloorMiBps: 1"))).isEqualTo(spec);
+    assertThatThrownBy(() -> loader.load(input.replace("riskOrderingEnabled: false",
+        "riskOrderingEnabled: false\n  progressFloorMiBps: 4")))
+        .hasMessageContaining("recovery.progressFloorMiBps");
+  }
+
+  @Test void legacyProgressFloorRoundsBytesAndClampsToItsRateBounds() {
+    var rounded = loader.load(historicalLegacyYaml().replace("minBytesPerSecond: 1048576, stalledFor: 100s",
+        "minBytesPerSecond: 1048577, stalledFor: 100s")).recovery();
+    assertThat(rounded.control().progress().minBytesPerSecond()).isEqualTo(1048577);
+    assertThat(rounded.minProgressMiBps()).isEqualTo(2);
+    assertThat(rounded.progressFloorMiBps()).isEqualTo(2);
+    var bounded = loader.load(historicalLegacyYaml().replace("minBytesPerSecond: 1048576, stalledFor: 100s",
+        "minBytesPerSecond: 8388608, stalledFor: 100s")).recovery();
+    assertThat(bounded.minProgressMiBps()).isEqualTo(8);
+    assertThat(bounded.progressFloorMiBps()).isEqualTo(4);
+    var coordinated = loader.load(yaml().replace("progress: {}", "progress: { minBytesPerSecond: 2097152 }")).recovery();
+    assertThat(coordinated.progressFloorMiBps()).isEqualTo(1);
+  }
+
+  private static String historicalLegacyYaml() {
+    return yaml().replace("mode: COORDINATED", "mode: LEGACY_AIMD")
+        .replace("throttle: {}", "throttle: { initialBytesPerSecond: 1048576, minBytesPerSecond: 1048576, "
+            + "maxBytesPerSecond: 4194304, fallbackBytesPerSecond: 1048576, additiveStepBytesPerSecond: 1048576, "
+            + "maxIncreaseStepBytesPerSecond: 2097152, maxDecreaseStepBytesPerSecond: 2097152 }")
+        .replace("observation: {}", "observation: { fastPeriod: 10s, sloWindow: 15s }")
+        .replace("reaction: {}", "reaction: { minIncreaseInterval: 20s }")
+        .replace("progress: {}", "progress: { minBytesPerSecond: 1048576, stalledFor: 100s }");
+  }
+
   @Test void schemaOneStillHasNoV2Defaults() {
     var spec = loader.load(ExperimentSpecLoaderTest.shortYaml());
     assertThat(spec.recovery().control()).isNull();

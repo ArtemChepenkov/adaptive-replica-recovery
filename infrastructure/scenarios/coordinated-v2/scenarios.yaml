@@ -1,0 +1,50 @@
+schemaVersion: 1
+settingsRevision: task17-r5
+baseSpec:
+  schemaVersion: 2
+  name: frozen-recovery
+  seed: 20261128
+  timeout: PT25M
+  slo: {produceP99Ms: 2500.0, maxErrorRate: 0.03, maxViolationTime: PT90S, maxViolationAreaMsSeconds: 180000.0}
+  load: {mode: CONSTANT, clientId: replica-recovery-v2, topic: final-recovery, targetPartitions: [0,4,8], messageSizeBytes: 1024, schedule: []}
+  recovery:
+    riskOrderingEnabled: false
+    requiredCopies: 3
+    requiredDomains: 3
+    execution: {operation: REBALANCE, goal: 'RackAwareGoal,ReplicaDistributionGoal', excludedTopics: '^(?!final-recovery$).*', concurrentMovements: 6, maxClusterMovements: 6, stockConcurrencyAdjusterEnabled: false}
+  measurement: {horizon: PT15M, cohortDrainTimeout: PT30S, phaseAnchor: RECOVERY_STARTED, noRecoveryControl: false}
+  resources: {profile: normal}
+  fault: {action: STOP_BROKER, target: broker-6, at: PT30S}
+scenarios:
+  - id: stable
+    profile: normal
+    profileFile: infrastructure/profiles/normal.yaml
+    loadMode: CONSTANT
+    targetPartitions: [0,4,8]
+    schedule: [{duration: PT15M, requestsPerSecond: 20}]
+    horizonSeconds: null
+    payloadMiB: null
+  - id: load-step
+    profile: normal
+    profileFile: infrastructure/profiles/normal.yaml
+    loadMode: STEP
+    targetPartitions: [0,1,2,3,4,5,6,7,8,9,10,11]
+    schedule: [{duration: PT1M, requestsPerSecond: 20}, {duration: PT3M, requestsPerSecond: 1000}, {duration: PT11M, requestsPerSecond: 20}]
+    horizonSeconds: null
+    payloadMiB: null
+  - id: network
+    profile: v2-network-only
+    profileFile: infrastructure/profiles/v2-network-only.yaml
+    loadMode: CONSTANT
+    targetPartitions: [0,1,2,3,4,5,6,7,8,9,10,11]
+    schedule: [{duration: PT15M, requestsPerSecond: 20}]
+    horizonSeconds: null
+    payloadMiB: null
+  - id: disk
+    profile: v2-disk-only
+    profileFile: infrastructure/profiles/v2-disk-only.yaml
+    loadMode: CONSTANT
+    targetPartitions: [0,1,2,3,4,5,6,7,8,9,10,11]
+    schedule: [{duration: PT15M, requestsPerSecond: 20}]
+    horizonSeconds: null
+    payloadMiB: null

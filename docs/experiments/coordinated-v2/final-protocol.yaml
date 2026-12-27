@@ -1,0 +1,100 @@
+schemaVersion: 1
+revision: task17-r5
+scope: COMPARATIVE_RECOVERY_PROTOCOL
+purpose: Freeze inputs before final results; blocked inputs are planning only.
+methodsFile: infrastructure/scenarios/coordinated-v2/methods.yaml
+scenariosFile: infrastructure/scenarios/coordinated-v2/scenarios.yaml
+baselinePilotProtocol: docs/experiments/coordinated-v2/baseline-pilot-protocol-r3.yaml
+casePilotProtocols:
+  load-step: docs/experiments/coordinated-v2/case-admission-pilot-protocol-r2.yaml
+  network: docs/experiments/coordinated-v2/case-admission-pilot-protocol-r2.yaml
+  disk: docs/experiments/coordinated-v2/case-admission-pilot-protocol-r2.yaml
+repetitions: 5
+randomSeed: 20261128
+sourcePatterns:
+  - analysis/*.py
+  - infrastructure/scripts/*.py
+  - infrastructure/scripts/*.sh
+  - infrastructure/tests/*.py
+  - infrastructure/tests/*.sh
+  - infrastructure/tests/*.java
+  - infrastructure/kafka/*
+  - infrastructure/cruise-control/*
+  - infrastructure/docker-compose.yml
+  - experiment-platform/*/src/main/**/*
+  - experiment-platform/*.gradle
+  - experiment-platform/*.gradle.kts
+  - experiment-platform/*/*.gradle
+  - experiment-platform/*/*.gradle.kts
+  - experiment-platform/gradle/wrapper/*
+  - experiment-platform/gradle/*.toml
+  - experiment-platform/gradlew*
+  - experiment-platform/gradle.properties
+  - cruise-control/*/src/main/**/*
+  - cruise-control/config/*
+  - cruise-control/*.gradle
+  - cruise-control/*/*.gradle
+  - cruise-control/*/*.gradle.kts
+  - cruise-control/gradle/wrapper/*
+  - cruise-control/gradle/*.gradle
+  - cruise-control/gradlew*
+  - cruise-control/gradle.properties
+baselineSelection:
+  pilotSelectionScenarios: [stable]
+  ratesMiBps: [1,2,4]
+  concurrencies: [1,2,4,6]
+  criterion: OBSERVED_SLO_THEN_COMPLETION_UPPER_BOUND
+  noFeasibleCandidate: PARETO_COMPROMISE_NOT_SLO_FEASIBLE
+  tieBreak: lower-rate-then-lower-concurrency
+  requireCompleteGrid: true
+pilotHypotheses:
+  scope: INDEPENDENT_BASELINE_PILOT_NOT_FINAL_ADMISSION
+  horizonSeconds: 600
+  payloadMiB: 1536
+  minimumFastestActiveRecoverySeconds: 180
+  workloadSeed: 20261128
+  clientQuotaMode: none
+  stableRps: 20
+qualification:
+  fixedGlobalAdmissionEvidence: REQUIRED_INDEPENDENT_BROKER_AND_MANAGER_READBACK
+  finalHorizonAndPayload: PENDING_INDEPENDENT_PILOT_DERIVATION
+quality:
+  retrospectiveSloSource: COMPLETE_OWNED_HASH_VERIFIED_PUBLISHED_SOURCE_ARCHIVE
+  evaluationBounds: ORIGINAL_SOURCE_HSTART_PLUS_DECLARED_H_CLIPPED_TO_ORIGINAL_HEND
+  clippedTail: UNKNOWN_WITH_UNCHANGED_COVERAGE_AND_MAXIMUM_GAP_THRESHOLDS
+  requestCohortInterpretation: Raw plannedInH covers available captured bounds only; fullTargetPlannedInH is null when clipped. Full target H remains the integration denominator; clipped tail merges into UNKNOWN, never healthy zeros or invented requests.
+  collectorDiagnostics: OTHER_HTTP_OBSERVER_NOT_REGULATOR_FEEDBACK
+  minimumCoverageRatio: 0.95
+  maximumUnknownGapSeconds: 6
+  minimumSuccessfulSamples: 100
+  effect: INDEPENDENT_CONFIG_AND_MANAGER_READBACK_NOT_REQUEST_ACK
+  healthy: BOTH_SLO_HAVE_85_PERCENT_HEADROOM_FOR_CONTROL_GROWTH
+  evaluationWindowSeconds: 15
+  sourceQuality: {coverageMinRatio: 0.95, maxUnknownGapSeconds: 6, minHealthyInteriorSeconds: 30, unknownAfterDrainMax: 0, maxSchedulingBacklogRequests: 1, maxConsecutiveBacklogSnapshots: 1}
+failureRules:
+  plannedAttemptsPerPair: 5
+  timeout: RIGHT_CENSORED_NOT_COMPLETED_AT_H
+  technicalFailure: KEEP_ORIGINAL_OUTCOME
+  maximumAdditionalTechnicalRetries: 1
+  retryInput: IDENTICAL_CANONICAL_INPUT_NEW_ATTEMPT_ID
+  replaceTimeoutWithRetry: false
+  dropFailedAttempts: false
+workProof:
+  censorDeadlineClock: RUNNER_FAULT_CONFIRMED_MONOTONIC_H
+  censor: OWNED_FRESH_POST_H_PENDING_OR_CLOSED_CC_TASK_LIFETIME_AFTER_H_CLEANUP
+  lifetimeCensorAssumption: Exclusive Runner-owned lab; USER_REQUEST stop is issued only by cleanup after synchronous persisted H_END and cohort drain. Full lossless finalized same-operation ledger and immutable inventory must prove never-admitted tasks or non-COMPLETED terminal tasks, with no pre-stop abort/dead/control error. This proves CC task lifetime censoring, not absence of the final Kafka byte.
+  positiveFixtureRequired: true
+  completion: COMPLETE_OWNED_TASK_INVENTORY_OR_FINALIZED_OWNED_LEDGER_WITH_PROPOSAL_INVENTORY_OR_PRE_CLEANUP_PLACEMENT
+  completionBoundary: TWO_SOURCE_ADVANCES_IN_H_WITH_SEQUENTIAL_COLLECTOR_QUERY_BRACKETS
+  sourcePublicationAssumption: Pinned LoadMetricsService serializes snapshot creation, persistence and volatile publication; direct source GETs use nonoverlapping collector brackets. Distinct A then B then C with C within source H proves queryStart(A) precedes H_END. Cached receipts never advance this boundary.
+  finalizedLedger: Same execution, complete contiguous lossless ADMITTED/COMPLETED history, immutable complete Executor proposals, no abort/dead/stop, final active count zero; snapshot must precede H end and cleanup.
+  activePollRequired: false
+  nonzeroMovementBytesRequired: false
+  httpCompletedAloneSufficient: false
+  beforeCleanupRequired: true
+  noRecoveryOrAlreadyApplied: OPERATION_VALID_BUT_NOT_POSITIVE_RECOVERY
+measurement:
+  horizonAnchor: FAULT_CONFIRMED
+  phaseAnchor: RECOVERY_STARTED
+  drain: PT30S
+  old36Included: false

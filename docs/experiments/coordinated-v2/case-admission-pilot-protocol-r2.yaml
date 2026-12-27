@@ -1,0 +1,56 @@
+schemaVersion: 1
+revision: task17-case-admission-r2
+scope: INDEPENDENT_CASE_ADMISSION_PILOT_NOT_FINAL
+seed: 20261128
+template: infrastructure/scenarios/coordinated-v2/pilot-dataset-duration.yaml
+executionGoals: RackAwareGoal,ReplicaDistributionGoal
+fixedRateMiBps: 4
+fixedConcurrency: 6
+minimumFastCopySecondsHypothesis: 180
+resourceBudget:
+  replicationFactor: 3
+  replicaOverheadRatio: 0.15
+  readbackReserveRatio: 1.0
+  logReserveGiB: 1
+  freeReserveGiB: 3
+scenarios:
+  load-step:
+    horizonSeconds: 600
+    payloadMiB: 1536
+    resourceProfile: normal
+    loadMode: STEP
+    targetPartitions: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    messageSizeBytes: 1024
+    faultAtSeconds: 30
+    schedule:
+      - {durationSeconds: 60, requestsPerSecond: 20}
+      - {durationSeconds: 180, requestsPerSecond: 1000}
+      - {durationSeconds: 540, requestsPerSecond: 20}
+  network:
+    horizonSeconds: 600
+    payloadMiB: 1536
+    resourceProfile: v2-network-only
+    loadMode: CONSTANT
+    targetPartitions: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    messageSizeBytes: 1024
+    faultAtSeconds: 30
+    schedule: [{durationSeconds: 780, requestsPerSecond: 20}]
+  disk:
+    horizonSeconds: 600
+    payloadMiB: 1536
+    resourceProfile: v2-disk-only
+    loadMode: CONSTANT
+    targetPartitions: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    messageSizeBytes: 1024
+    faultAtSeconds: 30
+    schedule: [{durationSeconds: 780, requestsPerSecond: 20}]
+interpretation:
+  scope: Qualification of three declared cases; not baseline grid selection or final comparative attempts.
+  hypotheses: H600 and payload1536 are unproven hypotheses until matching controls and physical fixed-copy evidence qualify each case.
+  phases: Load phases activate at recoveryStarted; no-recovery uses the existing Runner fault-confirmation surrogate.
+  resources: Every network/disk attempt requires a fresh local calibration tied to its containers, engine, boot and device/interfaces.
+  outcomes: Keep every original Runner outcome and failed calibration; collection does not imply admission.
+  stable: The independent stable R1/2/4 x C1/2/4/6 grid remains under baseline-pilot-protocol-r3.yaml unchanged.
+
+  observerRevision: Bounded Java17 auxiliary VM with durable preflight diagnostics, checked before preparation and after H.
+  previousRevision: Preserve r1 attempts 01 (environment interruption) and 02 (completed H but missing routing audit) as technical failures; neither is an admitted control.

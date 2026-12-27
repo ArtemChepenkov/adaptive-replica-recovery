@@ -1,0 +1,33 @@
+schemaVersion: 1
+revision: task17-baseline-r2
+scope: INDEPENDENT_BASELINE_PILOT_NOT_FINAL
+seed: 20261128
+selectionScenarios: [stable]
+rateCandidatesMiBps: [1, 2, 4]
+concurrencyCandidates: [1, 2, 4, 6]
+candidateOrder: [[4, 6], [1, 1], [2, 4], [4, 1], [1, 6], [2, 2], [4, 4], [1, 2], [2, 6], [4, 2], [1, 4], [2, 1]]
+template: infrastructure/scenarios/coordinated-v2/pilot-dataset-duration.yaml
+executionGoals: RackAwareGoal,ReplicaDistributionGoal
+scenarios:
+  stable:
+    payloadMiB: 1536
+    horizonSeconds: 360
+    resourceProfile: normal
+    loadRps: 20
+    messageSizeBytes: 1024
+    faultAtSeconds: 30
+minimumFastCopySecondsHypothesis: 180
+resourceBudget:
+  replicationFactor: 3
+  replicaOverheadRatio: 0.15
+  readbackReserveRatio: 1.0
+  logReserveGiB: 1
+  freeReserveGiB: 3
+interpretation:
+  scope: Independent fixed-grid calibration; these are not final comparison attempts.
+  hypothesis: H360 and payload1536 are pilot hypotheses, not a frozen final horizon or a proven adequate dataset.
+  candidate: R and C remain fixed; C is the owned global admission gate and the operation ceiling remains six.
+  selection: Preserve every candidate and timeout; selection and final admission require independent raw-data verification.
+  controls: This revision contains only the stable matched no-recovery control; the other three final-case controls are still required.
+  order: Run the matched control first, then the predeclared candidateOrder. The first candidate also checks fastest-fixed duration; its position was chosen before these outcomes.
+  previousRevision: The r1 preparation stopped before measurements because selected sources changed. R2 declares the shared workload seed explicitly and uses the tested rack-aware runtime goal profile.

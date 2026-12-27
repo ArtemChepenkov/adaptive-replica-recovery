@@ -151,7 +151,7 @@ def capture_runner_artifacts(output, experiment):
 
 def resource_snapshot(profile):
     """Read actual owned-container settings; unavailable values remain unavailable."""
-    if profile not in ("normal", "v2-disk-only"):
+    if profile not in ("normal", "v2-disk-only", "v2-network-only"):
         raise ValueError("unsupported pilot resource profile")
     spec = importlib.util.spec_from_file_location("pilot_resource_readback", ROOT / "infrastructure/scripts/lab-resources.py")
     resources = importlib.util.module_from_spec(spec)
@@ -191,6 +191,22 @@ def resource_snapshot(profile):
                     readback["network"][interface]["qdiscs"] = json.loads(reply.stdout)
                 except ValueError:
                     readback["network"][interface]["qdiscs"] = None
+            if profile == 'v2-network-only' and target is not None:
+                def capture_tc(kind, device, key, *extra):
+                    result = resources.execute(info['Id'],'tc','-j',kind,'show','dev',device,*extra,
+                                               check=False,timeout=10)
+                    value = dict(exitCode=result.returncode,raw=result.stdout,stderr=result.stderr)
+                    try:
+                        value[key] = json.loads(result.stdout) if result.returncode == 0 else None
+                    except ValueError:
+                        value[key] = None
+                    return value
+                ifb = 'recovery-ifb'+interface[3:]
+                readback['network'][interface].update(
+                    classes=capture_tc('class',interface,'classes'),
+                    ingressIfb=dict(name=ifb,qdisc=capture_tc('qdisc',ifb,'qdiscs'),
+                                    classes=capture_tc('class',ifb,'classes')),
+                    ingressFilters=capture_tc('filter',interface,'filters','parent','ffff:'))
         reply = resources.execute(info["Id"], "cat", "/sys/fs/cgroup/io.max", check=False, timeout=10)
         readback["ioMax"] = dict(exitCode=reply.returncode, raw=reply.stdout, stderr=reply.stderr)
         brokers[name] = readback
@@ -198,6 +214,44 @@ def resource_snapshot(profile):
                 metadata=metadata, brokers=brokers, capacityMeasured=False,
                 calibrationVerified=calibration_verified, calibrationError=calibration_error,
                 interpretation="Resource settings and raw readbacks; capacity requires separate calibration")
+
+
+def captured_json(value, key):
+    if not isinstance(value,dict) or value.get('exitCode') != 0:
+        return None
+    try:
+        rows = json.loads(value['raw'])
+        return rows if isinstance(rows,list) and rows == value.get(key) else None
+    except (ValueError,TypeError,KeyError):
+        return None
+
+
+def network_limit_confirmed(value, interface, settings):
+    """Replay the current iproute2 HTB classes and the actual ingress redirect."""
+    qdiscs = captured_json(value,'qdiscs')
+    classes = captured_json(value.get('classes'),'classes')
+    ifb = value.get('ingressIfb') or {}
+    ifb_qdiscs = captured_json(ifb.get('qdisc'),'qdiscs')
+    ifb_classes = captured_json(ifb.get('classes'),'classes')
+    filters = captured_json(value.get('ingressFilters'),'filters')
+    if any(v is None for v in (qdiscs,classes,ifb_qdiscs,ifb_classes,filters)):
+        return False
+    if ifb.get('name') != 'recovery-ifb'+interface[3:]:
+        return False
+    root = lambda rows:any(q.get('kind')=='htb' and q.get('handle')=='9a:' and q.get('root') is True for q in rows)
+    if not root(qdiscs) or not any(q.get('kind')=='ingress' for q in qdiscs) \
+            or any(q.get('kind') not in ('htb','ingress') for q in qdiscs) \
+            or not root(ifb_qdiscs) or any(q.get('kind') != 'htb' for q in ifb_qdiscs):
+        return False
+    for rows,direction in ((classes,'egressMbit'),(ifb_classes,'ingressMbit')):
+        wanted = settings[direction]*1_000_000/8
+        if not any(row.get('class')=='htb' and row.get('handle')=='9a:1'
+                   and row.get('rate')==wanted and row.get('ceil')==wanted for row in rows):
+            return False
+    return any(row.get('pref')==49152 and row.get('protocol')=='all'
+        and any(action.get('kind')=='mirred' and action.get('mirred_action')=='redirect'
+                and action.get('direction')=='egress' and action.get('to_dev')==ifb['name']
+                for action in row.get('options',{}).get('actions',[])) for row in filters)
 
 
 def resource_admission(snapshot):
@@ -222,7 +276,13 @@ def resource_admission(snapshot):
                 reasons.append(name + ":UNEXPECTED_STOPPED_BROKER")
             continue
         network = read.get("network", {})
-        if not network or any(row.get("exitCode") != 0 or not row.get("qdiscs")
+        if profile['name']=='v2-network-only' and name in targets:
+            settings = profile.get('network') or {}
+            if any(settings.get(key) != 0 for key in ('delayMs','jitterMs','lossPercent')) \
+                    or not network or set(network) != set(metadata['brokers'][name].get('interfaces',[])) \
+                    or any(not network_limit_confirmed(row,interface,settings) for interface,row in network.items()):
+                reasons.append(name+':NETWORK_LIMIT_UNCONFIRMED')
+        elif not network or any(row.get("exitCode") != 0 or not row.get("qdiscs")
                               or any(q.get("kind") != "noqueue" for q in row["qdiscs"]) for row in network.values()):
             reasons.append(name + ":NORMAL_NETWORK_UNCONFIRMED")
         io = read.get("ioMax") or {}
@@ -244,14 +304,16 @@ def resource_admission(snapshot):
     if snapshot.get("calibrationVerified") is not True:
         reasons.append("FRESH_RESOURCE_CALIBRATION_UNCONFIRMED")
     disk = profile["name"] == "v2-disk-only"
+    limited_network = profile['name']=='v2-network-only'
+    calibration = 'disk-calibration' if disk else 'network-calibration' if limited_network else None
     return dict(schemaVersion=1, profile=profile["name"], admitted=not reasons, runtimeVerified=not reasons,
                 reasons=reasons, environment=dict(hostIdentity=metadata["hostIdentity"],
                     brokers={n:r.get("containerId") for n,r in snapshot["brokers"].items()}),
                 resourceReadbackPath="resource-readback.json",
                 resourceReadbackWindowPath="resource-readback-window.json",
-                calibrationPath="disk-calibration" if disk else None,
-                admissionSnapshotPath="disk-calibration/admission-snapshot.json" if disk else None,
-                capacityMeasured=False if not disk else snapshot.get("calibrationVerified") is True,
+                calibrationPath=calibration,
+                admissionSnapshotPath=calibration+'/admission-snapshot.json' if calibration else None,
+                capacityMeasured=False if calibration is None else snapshot.get("calibrationVerified") is True,
                 interpretation="Measured settings and fresh admission; not an industrial-capacity claim")
 
 
@@ -264,7 +326,7 @@ def main(argv=None):
     parser.add_argument("--payload-mib", type=int)
     parser.add_argument("--data-free-bytes", type=int)
     parser.add_argument("--experiment", type=Path)
-    parser.add_argument("--profile", choices=("normal", "v2-disk-only"), default="normal")
+    parser.add_argument("--profile", choices=("normal", "v2-disk-only", "v2-network-only"), default="normal")
     args = parser.parse_args(argv)
     try:
         if args.command in ("plan", "prepare"):

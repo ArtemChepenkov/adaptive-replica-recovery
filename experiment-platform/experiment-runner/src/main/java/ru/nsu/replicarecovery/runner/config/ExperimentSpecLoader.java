@@ -179,8 +179,6 @@ public final class ExperimentSpecLoader {
     recovery.put("minThrottleMiBps", roundedMiB(settings.throttle().minBytesPerSecond()));
     recovery.put("maxThrottleMiBps", roundedMiB(settings.throttle().maxBytesPerSecond()));
     applyDefaults(root);
-    recovery.put("progressFloorMiBps", Math.max(recovery.path("minThrottleMiBps").longValue(),
-        Math.min(5, recovery.path("maxThrottleMiBps").longValue())));
     recovery.put("additiveStepMiBps", roundedMiB(settings.throttle().additiveStepBytesPerSecond()));
     recovery.put("maxChangeMiBps", roundedMiB(Math.min(settings.throttle().maxIncreaseStepBytesPerSecond(),
         settings.throttle().maxDecreaseStepBytesPerSecond())));
@@ -197,6 +195,8 @@ public final class ExperimentSpecLoader {
     if (mode != RecoveryControlSpec.Mode.LEGACY_AIMD) {
       recovery.put("progressFloorMiBps", recovery.path("minThrottleMiBps").longValue());
     } else {
+      recovery.put("progressFloorMiBps", Math.max(recovery.path("minThrottleMiBps").longValue(),
+          Math.min(recovery.path("minProgressMiBps").longValue(), recovery.path("maxThrottleMiBps").longValue())));
       long stalled = settings.progress().stalledFor().toNanos();
       long period = settings.observation().fastPeriod().toNanos();
       long windows = (stalled - 1) / period + 1;

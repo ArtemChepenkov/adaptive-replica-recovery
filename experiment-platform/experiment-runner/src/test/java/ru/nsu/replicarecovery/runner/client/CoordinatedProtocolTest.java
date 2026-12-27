@@ -74,6 +74,46 @@ class CoordinatedProtocolTest {
         .isEqualTo("9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586");
   }
 
+  @Test void fixedModeUsesOwnedGlobalAdmissionWithoutRunnerAdjusterOrThrottleWrites() throws Exception {
+    server.start();
+    var input = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(Files.readString(Path.of(
+        "../experiment-runner/src/test/resources/coordinated-v2/normalized.json")));
+    var control = (com.fasterxml.jackson.databind.node.ObjectNode) input.path("recovery").path("control");
+    control.put("mode", "FIXED");
+    var concurrency = (com.fasterxml.jackson.databind.node.ObjectNode) control.path("concurrency");
+    concurrency.put("initial", 4).put("min", 4).put("max", 4);
+    var fixed = new ExperimentSpecLoader().load(input.toString());
+    var source = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(protocol());
+    source.set("controlSettings", json.valueToTree(new ru.nsu.replicarecovery.model.ControlSettingsSnapshot(
+        fixed.slo(), fixed.recovery())));
+    source.put("controlHash", NormalizedControlConfig.controlHash(fixed));
+    server.stubFor(get(urlPathEqualTo("/api/load/status")).willReturn(okJson(status())));
+    server.stubFor(get(urlPathEqualTo("/api/load/v2/metrics/current")).willReturn(okJson(source.toString())));
+    server.stubFor(post(urlPathEqualTo("/kafkacruisecontrol/rebalance"))
+        .willReturn(okJson("{}").withHeader("User-Task-ID", "task-fixed")));
+    var kafka = org.mockito.Mockito.mock(KafkaRecoveryTelemetry.class);
+    var transport = new HttpJsonTransport(server.baseUrl(), Duration.ofSeconds(2));
+    var clock = new java.util.concurrent.atomic.AtomicLong();
+    var client = new HttpCruiseControlClient(transport, kafka, new HttpLoadGeneratorClient(transport),
+        clock::get, duration -> {
+          clock.addAndGet(duration.toNanos());
+          source.put("snapshotSequence", source.get("snapshotSequence").longValue() + 1);
+          source.put("sourceElapsedNanos", source.get("sourceElapsedNanos").longValue() + duration.toNanos());
+          server.stubFor(get(urlPathEqualTo("/api/load/v2/metrics/current")).willReturn(okJson(source.toString())));
+        }, session -> { });
+    assertThat(client.startRecovery(fixed)).isEqualTo("task-fixed");
+    client.restoreRecoverySettings();
+    server.verify(postRequestedFor(urlPathEqualTo("/kafkacruisecontrol/rebalance"))
+        .withQueryParam("recovery_control", equalTo("true"))
+        .withQueryParam("recovery_control_mode", equalTo("FIXED"))
+        .withQueryParam("max_partition_movements_in_cluster", equalTo("6"))
+        .withQueryParam("recovery_control_session", equalTo("load-session-1"))
+        .withQueryParam("recovery_control_config_sha256", equalTo(NormalizedControlConfig.controlHash(fixed))));
+    server.verify(0, postRequestedFor(urlPathEqualTo("/kafkacruisecontrol/admin")));
+    org.mockito.Mockito.verify(kafka, org.mockito.Mockito.never()).captureThrottleSettings(org.mockito.ArgumentMatchers.any());
+    org.mockito.Mockito.verify(kafka, org.mockito.Mockito.never()).restoreThrottleSettings();
+  }
+
   @Test void rejectsStaleSourceBeforeAnyMutation() throws Exception {
     server.start();
     server.stubFor(get(urlPathEqualTo("/api/load/status")).willReturn(okJson(status())));

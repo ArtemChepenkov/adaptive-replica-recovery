@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 # Source from the acceptance driver, which owns the EXIT trap.
 
+acceptance_goal_config() {
+  local goal prefix=com.linkedin.kafka.cruisecontrol.analyzer.goals
+  case "${1:-historical}" in
+    historical) goal=RackAwareDistributionGoal ;;
+    baseline-rack-aware) goal=RackAwareGoal ;;
+    *) echo 'Unknown acceptance goal profile.' >&2; return 2 ;;
+  esac
+  printf '%s\n' "default.goals=$prefix.$goal,$prefix.ReplicaDistributionGoal" \
+    "hard.goals=$prefix.$goal" "anomaly.detection.goals=$prefix.$goal" "self.healing.goals=$prefix.$goal"
+}
+
 # A scripted actuator profile belongs only to its fresh, isolated pilot runtime.
 acceptance_pilot_profile() {
   local root=$1 runtime=$2 requested=$3 profile
@@ -116,11 +127,8 @@ start_acceptance_runtime() {
   printf '\nlog.retention.check.interval.ms=10000\n' >> "$runtime/server.properties.template"
   cat "$root/infrastructure/cruise-control/cruisecontrol.properties" \
     "$root/cruise-control/config/recovery-risk.properties" > "$runtime/cruisecontrol.properties"
+  acceptance_goal_config "${ACCEPTANCE_GOAL_PROFILE:-historical}" >> "$runtime/cruisecontrol.properties" || return 2
   cat >> "$runtime/cruisecontrol.properties" <<'CONFIG'
-default.goals=com.linkedin.kafka.cruisecontrol.analyzer.goals.RackAwareDistributionGoal,com.linkedin.kafka.cruisecontrol.analyzer.goals.ReplicaDistributionGoal
-hard.goals=com.linkedin.kafka.cruisecontrol.analyzer.goals.RackAwareDistributionGoal
-anomaly.detection.goals=com.linkedin.kafka.cruisecontrol.analyzer.goals.RackAwareDistributionGoal
-self.healing.goals=com.linkedin.kafka.cruisecontrol.analyzer.goals.RackAwareDistributionGoal
 self.healing.enabled=false
 partition.metrics.window.ms=30000
 broker.metrics.window.ms=30000

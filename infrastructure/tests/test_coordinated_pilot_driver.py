@@ -13,10 +13,16 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "infrastructure/tests/coordinated-pilot.py"
 
 
-def test_observer_compiler_and_child_use_native_cwd_with_owned_process_group(tmp_path):
+@pytest.mark.parametrize("scope,budget", [
+    ("ACTUATOR_PILOT_NOT_ADAPTIVE_EFFICACY", "32"),
+    ("INDEPENDENT_BASELINE_PILOT_NOT_FINAL", "32"),
+    ("INDEPENDENT_CASE_ADMISSION_PILOT_NOT_FINAL", "128"),
+])
+def test_observer_compiler_and_child_use_native_cwd_with_owned_process_group(tmp_path, scope, budget):
     # Execute only the production function with fakes, never the driver or Java.
     shell = (ROOT / "infrastructure/tests/run-coordinated-pilot.sh").read_text(encoding="utf-8")
     function = "start_observer() {" + shell.split("start_observer() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+    (tmp_path / "plan.json").write_text(json.dumps({"scope": scope}), encoding="utf-8")
     compiler = tmp_path / "javac"
     compiler.write_text('''#!/bin/bash
 set -eu
@@ -71,28 +77,25 @@ wait "$observer_pid"
     child_args = (tmp_path / "child-args.txt").read_text().splitlines()
     assert child_args[0] == linux_path(ROOT / "infrastructure/tests/fast_recovery_observer.py")
     assert child_args[child_args.index("--output") + 1] == linux_path(tmp_path)
+    assert child_args[child_args.index("--max-output-mib") + 1] == budget
 
 
 def test_executor_collection_requests_task_details_without_backgrounding_query():
     shell = (ROOT / "infrastructure/tests/run-coordinated-pilot.sh").read_text(encoding="utf-8")
-    commands = []
-    for line in shell.splitlines():
-        if not line.strip().startswith("sample "):
-            continue
-        tokens = shlex.shlex(line, posix=True, punctuation_chars="&|;")
-        tokens.whitespace_split = True
-        fields = list(tokens)
-        if fields and fields[0] == "sample" and "executor-samples.jsonl" in fields:
-            commands.append(fields)
-    assert len(commands) == 1, "Executor history must have one collector request"
-    fields = commands[0]
-    assert len(fields) == 4, "Query parameters must stay inside the quoted request URL"
-    assert fields[2:] == ["executor-samples.jsonl", "executor"]
-    request = urlsplit(fields[1].replace("$cc", "http://127.0.0.1:9090"))
+    definition = next(line for line in shell.splitlines() if line.startswith("start_executor_collector() {"))
+    body = definition.split("{", 1)[1].rsplit("}", 1)[0]
+    tokens = shlex.shlex(body, posix=True, punctuation_chars="&|;")
+    tokens.whitespace_split = True
+    fields = list(tokens)
+    assert fields[:2] == ["start_http_collector", "executor"]
+    assert len(fields) == 4 and fields[-1] == ";", "Query parameters must stay inside the quoted request URL"
+    request = urlsplit(fields[2].replace("$cc", "http://127.0.0.1:9090"))
     assert request.path == "/state"
     query = parse_qs(request.query)
     assert query.get("json") == ["true"]
     assert query.get("verbose") == ["true"], "Task arrays are required to prove active recovery work"
+    assert "sample \"$cc/state?json=true&verbose=true\" executor-samples.jsonl executor" not in shell
+    assert shell.count("\nstart_executor_collector\n") == 1, "Exactly one independent executor writer is required"
 
 
 @pytest.fixture

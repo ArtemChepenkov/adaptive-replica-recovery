@@ -128,7 +128,10 @@ public final class HttpCruiseControlClient implements CruiseControlClient, AutoC
   private static boolean coordinated(ExperimentSpec spec) {
     return spec.schemaVersion() == 2 && spec.recovery().control() != null
         && (spec.recovery().control().mode() == RecoveryControlSpec.Mode.COORDINATED
-            || spec.recovery().control().mode() == RecoveryControlSpec.Mode.COORDINATED_RATE_ONLY);
+            || spec.recovery().control().mode() == RecoveryControlSpec.Mode.COORDINATED_RATE_ONLY
+            || spec.recovery().control().mode() == RecoveryControlSpec.Mode.FIXED
+                && (spec.recovery().execution() == null
+                    || spec.recovery().execution().operation() == RecoveryExecutionSpec.Operation.REBALANCE));
   }
 
   private ObservationSnapshotV2 preflight(ExperimentSpec spec) {
@@ -188,7 +191,8 @@ public final class HttpCruiseControlClient implements CruiseControlClient, AutoC
     } else {
       query.append("&recovery_control=").append(spec.control() != null
           && (spec.control().mode() == RecoveryControlSpec.Mode.COORDINATED
-              || spec.control().mode() == RecoveryControlSpec.Mode.COORDINATED_RATE_ONLY)
+              || spec.control().mode() == RecoveryControlSpec.Mode.COORDINATED_RATE_ONLY
+              || spec.control().mode() == RecoveryControlSpec.Mode.FIXED)
           || spec.adaptiveThrottleEnabled());
     }
     if (spec.riskOrderingEnabled()) {
